@@ -230,11 +230,16 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
         physical.portKey = (nativeBackend ? nativeBackend->deviceKey() : std::string("virtual"))
                 + '/' + outputName;
         if (backend && index < backend->allOutputs().size()) {
-            physical.portKey =
-                    nativeBackend->deviceKey() + '/' + backend->allOutputs()[index]->portPath();
-            edid = parseEdid(backend->allOutputs()[index]->edid());
+            auto *drmOutput = backend->allOutputs()[index];
+            physical.portKey = nativeBackend->deviceKey() + '/' + drmOutput->portPath();
+            edid = parseEdid(drmOutput->edid());
             physical.edidKey = edid.key;
             physical.colorDescription = colorDescriptionFromEdid(edid);
+            if (edid.hdr) {
+                drmOutput->setEdidHdrLuminance(edid.hdr->minLuminance.value_or(0.0f),
+                                               edid.hdr->maxLuminance.value_or(0.0f),
+                                               edid.hdr->maxFrameAverageLuminance.value_or(0.0f));
+            }
         }
         const std::string route = backend && index < backend->allOutputs().size()
                 ? backend->allOutputs()[index]->portPath()
@@ -282,11 +287,20 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
         physicalDisplays.push_back(std::move(physical));
     }
     identity.assign(physicalDisplays);
-    for (auto *model : models) {
+    for (size_t index = 0; index < models.size(); ++index) {
+        auto *model = models[index];
+        auto *drmOutput = (backend && index < backend->allOutputs().size())
+                ? backend->allOutputs()[index]
+                : nullptr;
         for (const auto &physical : physicalDisplays) {
             if (physical.connectorName == model->name) {
                 model->displayId = physical.sessionId.value();
-                model->colorDescription = physical.colorDescription;
+                model->colorDescription = drmOutput
+                        ? drmOutput->outputColorDescription(physical.colorDescription)
+                        : physical.colorDescription;
+                model->advertisedColorDescription = drmOutput
+                        ? drmOutput->advertisedColorDescription(physical.colorDescription)
+                        : physical.colorDescription;
             }
         }
     }
@@ -321,7 +335,8 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
         logical.scale = model->scale;
         logical.primary = index == 0;
         logicalDisplays.push_back(logical);
-        views.push_back({model->displayId, logical.bounds, logical.scale, model->name, model->colorDescription});
+        views.push_back({model->displayId, logical.bounds, logical.scale, model->name,
+                         model->advertisedColorDescription});
         topology.push_back(logical.bounds);
     }
     cutefish::display::AppliedConfiguration applied;
@@ -659,10 +674,12 @@ void DisplayRuntime::bindFrames()
         binding.subscriptions.push_back(
                 output->hdrActiveChanged.connect([this, model, output, baseOutputColor] {
                     model->colorDescription = output->outputColorDescription(baseOutputColor);
+                    model->advertisedColorDescription =
+                            output->advertisedColorDescription(baseOutputColor);
                     auto views = compositor.outputViews();
                     for (auto &view : views) {
                         if (view.id == model->displayId) {
-                            view.colorDescription = model->colorDescription;
+                            view.colorDescription = model->advertisedColorDescription;
                             break;
                         }
                     }
@@ -1206,7 +1223,15 @@ void DisplayRuntime::publish()
         const cutefish::display::DisplayId destination(models.at(index)->displayId);
         for (const auto &physical : displayManager.applied()->physicalDisplays) {
             if (physical.sessionId == destination) {
-                model->colorDescription = physical.colorDescription;
+                auto *drmOutput = (backend && index < int(backend->allOutputs().size()))
+                        ? backend->allOutputs()[index]
+                        : nullptr;
+                model->colorDescription = drmOutput
+                        ? drmOutput->outputColorDescription(physical.colorDescription)
+                        : physical.colorDescription;
+                model->advertisedColorDescription = drmOutput
+                        ? drmOutput->advertisedColorDescription(physical.colorDescription)
+                        : physical.colorDescription;
                 if (physical.currentMode) {
                     model->pixelSize = physical.currentMode->pixelSize;
                     model->refreshMilliHz = physical.currentMode->refreshMilliHz;
@@ -1245,7 +1270,8 @@ void DisplayRuntime::publish()
         model->nativeContentRect = mapping->nativeContent;
         const base::Rect bounds = logical->bounds;
         if (published && logicalViews.insert(logical->id.value()).second) {
-            views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name, model->colorDescription});
+            views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name,
+                             model->advertisedColorDescription});
             topology.push_back(bounds);
         }
         desktop = desktop.united(bounds);

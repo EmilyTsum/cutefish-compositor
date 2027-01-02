@@ -69,6 +69,26 @@ HdrPixelFormat activeHdrPixelFormat(uint32_t scanoutFormat,
     return HdrPixelFormat::Sdr;
 }
 
+bool isHdrCapable(const HdrOutputCapabilities &capabilities, HdrPixelFormat activeFormat)
+{
+    return capabilities.hasColorspace && capabilities.hasHdrMetadata
+            && activeFormat != HdrPixelFormat::Sdr;
+}
+
+float panelMinLuminance(const HdrOutputCapabilities &capabilities)
+{
+    return std::isfinite(capabilities.edidMinLuminance) && capabilities.edidMinLuminance > 0.0f
+            ? capabilities.edidMinLuminance
+            : 0.05f;
+}
+
+float panelMaxLuminance(const HdrOutputCapabilities &capabilities)
+{
+    return std::isfinite(capabilities.edidMaxLuminance) && capabilities.edidMaxLuminance > 0.0f
+            ? capabilities.edidMaxLuminance
+            : 1000.0f;
+}
+
 bool HdrOutputState::update(bool visibleHdr)
 {
     const bool old = m_active;
@@ -151,11 +171,46 @@ core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabil
     case HdrPixelFormat::Sdr:
         return sdrDescription;
     }
-    description.minLuminance = 0.005f;
-    description.maxLuminance = 10000.0f;
     description.referenceLuminance = capabilities.pqReferenceLuminance > 0
             ? static_cast<float>(capabilities.pqReferenceLuminance)
             : 203.0f;
+    description.minLuminance = panelMinLuminance(capabilities);
+    description.maxLuminance =
+            std::max(panelMaxLuminance(capabilities), description.referenceLuminance * 2.0f);
+    description.masteringMinLuminance = description.minLuminance;
+    description.masteringMaxLuminance = description.maxLuminance;
+    return description;
+}
+
+core::ColorDescription advertisedHdrOutputDescription(const HdrOutputCapabilities &capabilities,
+                                                      HdrPixelFormat activeFormat,
+                                                      const core::ColorDescription &sdrDescription)
+{
+    if (!isHdrCapable(capabilities, activeFormat))
+        return sdrDescription;
+    core::ColorDescription description = sdrDescription;
+    if (description.namedPrimaries == core::NamedPrimaries::Srgb) {
+        description.primaries = core::ColorPrimaries::bt2020();
+        description.namedPrimaries = core::NamedPrimaries::Bt2020;
+    }
+    switch (activeFormat) {
+    case HdrPixelFormat::ExtendedLinearFp16:
+        description.transferFunction = core::TransferFunction::Linear;
+        break;
+    case HdrPixelFormat::Pq10Bit:
+        description.transferFunction = core::TransferFunction::St2084Pq;
+        break;
+    case HdrPixelFormat::Sdr:
+        return sdrDescription;
+    }
+    description.referenceLuminance = capabilities.pqReferenceLuminance > 0
+            ? static_cast<float>(capabilities.pqReferenceLuminance)
+            : 203.0f;
+    description.minLuminance = panelMinLuminance(capabilities);
+    description.maxLuminance =
+            std::max(panelMaxLuminance(capabilities), description.referenceLuminance * 2.0f);
+    description.masteringMinLuminance = description.minLuminance;
+    description.masteringMaxLuminance = description.maxLuminance;
     return description;
 }
 

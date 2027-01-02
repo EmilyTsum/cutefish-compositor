@@ -150,4 +150,64 @@ TEST(HdrOutput, EmitsConnectorPropertiesOnlyWhenAvailable)
     EXPECT_EQ(request.properties[1].value, 99u);
 }
 
+TEST(HdrOutput, AdvertisesHdrHeadroomWhileKmsRemainsSdrIdle)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.primaryFormats = {{DRM_FORMAT_ABGR16161616F, {}}};
+    caps.eglFp16 = true;
+    caps.fp16LinearInPq = true;
+    caps.pqReferenceLuminance = 100;
+    caps.hasColorspace = true;
+    caps.hasHdrMetadata = true;
+    caps.edidMinLuminance = 1.980f;
+    caps.edidMaxLuminance = 496.743f;
+    caps.edidMaxFall = 496.743f;
+
+    const auto sdr = core::ColorDescription::displayP3();
+    const auto format = backend::HdrPixelFormat::ExtendedLinearFp16;
+
+    // While idle (active == false), KMS/renderer stays in SDR mode.
+    const auto idleKms = backend::hdrOutputDescription(caps, format, false, sdr);
+    EXPECT_EQ(idleKms, sdr);
+
+    // Wayland output advertisement exposes EDR headroom so clients (e.g. Chromium)
+    // detect HDR and commit HDR surfaces without a chicken-and-egg deadlock.
+    const auto advertised = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_EQ(advertised.namedPrimaries, core::NamedPrimaries::DisplayP3);
+    EXPECT_EQ(advertised.transferFunction, core::TransferFunction::Linear);
+    EXPECT_FLOAT_EQ(advertised.referenceLuminance, 100.0f);
+    EXPECT_NEAR(advertised.maxLuminance, 496.743f, 0.05f);
+    EXPECT_NEAR(advertised.minLuminance, 1.980f, 0.01f);
+    EXPECT_NEAR(advertised.masteringMaxLuminance, 496.743f, 0.05f);
+    EXPECT_NEAR(advertised.masteringMinLuminance, 1.980f, 0.01f);
+    EXPECT_GT(advertised.maxLuminance / advertised.referenceLuminance, 4.9f);
+
+    // Active KMS HDR description also uses the parsed panel peak rather than 10000 nits.
+    const auto activeKms = backend::hdrOutputDescription(caps, format, true, sdr);
+    EXPECT_EQ(activeKms.namedPrimaries, core::NamedPrimaries::Bt2020);
+    EXPECT_EQ(activeKms.transferFunction, core::TransferFunction::Linear);
+    EXPECT_FLOAT_EQ(activeKms.referenceLuminance, 100.0f);
+    EXPECT_NEAR(activeKms.maxLuminance, 496.743f, 0.05f);
+    EXPECT_NEAR(activeKms.minLuminance, 1.980f, 0.01f);
+
+    // SDR-only output continues to advertise SDR.
+    caps.hasHdrMetadata = false;
+    EXPECT_EQ(backend::advertisedHdrOutputDescription(caps, format, sdr), sdr);
+}
+
+TEST(HdrOutput, FallsBackToSafeLuminancesWhenEdidHdrMissing)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.hasColorspace = true;
+    caps.hasHdrMetadata = true;
+    caps.pqReferenceLuminance = 203;
+    const auto advertised = backend::advertisedHdrOutputDescription(
+            caps, backend::HdrPixelFormat::Pq10Bit, core::ColorDescription::srgb());
+    EXPECT_EQ(advertised.namedPrimaries, core::NamedPrimaries::Bt2020);
+    EXPECT_EQ(advertised.transferFunction, core::TransferFunction::St2084Pq);
+    EXPECT_FLOAT_EQ(advertised.referenceLuminance, 203.0f);
+    EXPECT_FLOAT_EQ(advertised.maxLuminance, 1000.0f);
+    EXPECT_FLOAT_EQ(advertised.minLuminance, 0.05f);
+}
+
 } // namespace cutefish

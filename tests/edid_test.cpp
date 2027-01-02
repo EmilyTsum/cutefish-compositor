@@ -153,4 +153,86 @@ TEST(Edid, ZeroedChromaticityFallsBackToSrgb)
     const auto info = parseEdid(edid("DELL U2720Q"));
     EXPECT_FALSE(info.primaries.has_value());
     EXPECT_EQ(colorDescriptionFromEdid(info), cutefish::core::ColorDescription::srgb());
+    EXPECT_FALSE(info.hdr.has_value());
+}
+
+namespace {
+
+std::string ctaExtensionWithHdrBlock(uint8_t eotf, uint8_t staticType,
+                                     std::optional<uint8_t> cvMax,
+                                     std::optional<uint8_t> cvFall,
+                                     std::optional<uint8_t> cvMin,
+                                     bool validChecksum = true)
+{
+    std::string ext(128, '\0');
+    ext[0] = 0x02; // CTA-861 Extension tag
+    ext[1] = 0x03; // Revision 3
+    std::string payload;
+    payload.push_back(0x06); // Extended Tag: HDR Static Metadata Data Block
+    payload.push_back(static_cast<char>(eotf));
+    payload.push_back(static_cast<char>(staticType));
+    if (cvMax) {
+        payload.push_back(static_cast<char>(*cvMax));
+        if (cvFall) {
+            payload.push_back(static_cast<char>(*cvFall));
+            if (cvMin)
+                payload.push_back(static_cast<char>(*cvMin));
+        }
+    }
+    const size_t dtdOffset = 4 + 1 + payload.size();
+    ext[2] = static_cast<char>(dtdOffset);
+    ext[4] = static_cast<char>((0x07u << 5) | (payload.size() & 0x1fu));
+    for (size_t i = 0; i < payload.size(); ++i)
+        ext[5 + i] = payload[i];
+    unsigned sum = 0;
+    for (size_t i = 0; i < 127; ++i)
+        sum += static_cast<unsigned char>(ext[i]);
+    ext[127] = static_cast<char>((256 - sum % 256) % 256 + (validChecksum ? 0 : 1));
+    return ext;
+}
+
+} // namespace
+
+TEST(Edid, ParsesCta861HdrStaticMetadataForJ813Panel)
+{
+    // Exact J813 MacBook Air eDP-1 CTA-861 HDR Static Metadata values:
+    // EOTF = SDR (0x01) | PQ (0x04) = 0x05, Static Type 1 = 0x01,
+    // maxLum CV = 106 (496.743 cd/m²), maxFall CV = 106, minLum CV = 161 (1.980 cd/m²).
+    std::string full = edidWithChromaticity(696, 328, 271, 707, 154, 61, 320, 337, 120);
+    full[126] = 1;
+    unsigned sum = 0;
+    for (size_t i = 0; i < 127; ++i)
+        sum += static_cast<unsigned char>(full[i]);
+    full[127] = static_cast<char>((256 - sum % 256) % 256);
+    full += ctaExtensionWithHdrBlock(0x05, 0x01, 106, 106, 161);
+
+    const auto info = parseEdid(full);
+    ASSERT_TRUE(info.hdr.has_value());
+    EXPECT_TRUE(info.hdr->supportsSdr());
+    EXPECT_TRUE(info.hdr->supportsPq());
+    EXPECT_FALSE(info.hdr->supportsHlg());
+    EXPECT_TRUE(info.hdr->supportsStaticType1());
+    ASSERT_TRUE(info.hdr->maxLuminance.has_value());
+    ASSERT_TRUE(info.hdr->maxFrameAverageLuminance.has_value());
+    ASSERT_TRUE(info.hdr->minLuminance.has_value());
+    EXPECT_NEAR(*info.hdr->maxLuminance, 496.743f, 0.05f);
+    EXPECT_NEAR(*info.hdr->maxFrameAverageLuminance, 496.743f, 0.05f);
+    EXPECT_NEAR(*info.hdr->minLuminance, 1.980f, 0.01f);
+}
+
+TEST(Edid, IgnoresInvalidCtaChecksumAndZeroedLuminances)
+{
+    std::string badExt = edid("HDR PANEL");
+    badExt += ctaExtensionWithHdrBlock(0x05, 0x01, 106, 106, 161, false);
+    EXPECT_FALSE(parseEdid(badExt).hdr.has_value());
+
+    std::string zeroLum = edid("HDR PANEL");
+    zeroLum += ctaExtensionWithHdrBlock(0x0d, 0x01, 0, 0, 0, true);
+    const auto info = parseEdid(zeroLum);
+    ASSERT_TRUE(info.hdr.has_value());
+    EXPECT_TRUE(info.hdr->supportsPq());
+    EXPECT_TRUE(info.hdr->supportsHlg());
+    EXPECT_FALSE(info.hdr->maxLuminance.has_value());
+    EXPECT_FALSE(info.hdr->maxFrameAverageLuminance.has_value());
+    EXPECT_FALSE(info.hdr->minLuminance.has_value());
 }
