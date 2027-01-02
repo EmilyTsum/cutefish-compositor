@@ -1274,6 +1274,101 @@ TEST_F(DesksTest, FullscreenSpaceFollowsItsOwnerOutsideTheUserQuota)
     EXPECT_EQ(8u, desks->desks().size());
 }
 
+TEST_F(DesksTest, ReorderingTheActiveFullscreenSpaceAndItsOriginPreservesBoth)
+{
+    addDesks(2);
+    Desk *origin = desk(0);
+    Desk *second = desk(1);
+    Desk *third = desk(2);
+    Window *owner = makeWindow();
+    Window *dialog = makeWindow("dialog", owner);
+    owner->setFullscreen(true);
+    Desk *space = desks->deskOf(owner);
+    ASSERT_EQ(space, desk(1));
+
+    desks->reorderDesk(1, 2);
+    ASSERT_EQ(space, desk(2));
+    EXPECT_EQ(space, desks->activeDesk());
+    EXPECT_EQ(2, desks->activeDeskIndex());
+    EXPECT_EQ(second, desks->previousDesk());
+    EXPECT_EQ(third, desks->nextDesk());
+
+    desks->reorderDesk(0, 3);
+    EXPECT_EQ(origin, desk(3));
+    EXPECT_EQ(space, desks->activeDesk());
+    EXPECT_EQ(1, desks->activeDeskIndex());
+    EXPECT_EQ(space, desks->deskOf(dialog));
+    EXPECT_EQ(origin->id(), space->originDeskId());
+    EXPECT_EQ(origin, desks->userDeskAt(2));
+    EXPECT_TRUE(owner->isVisible());
+
+    owner->setFullscreen(false);
+    ASSERT_EQ(3u, desks->desks().size());
+    EXPECT_EQ(origin, desks->activeDesk());
+    EXPECT_EQ(2, desks->activeDeskIndex());
+    EXPECT_EQ(origin, desks->deskOf(owner));
+    EXPECT_EQ(origin, desks->deskOf(dialog));
+    EXPECT_TRUE(owner->isVisible());
+    EXPECT_TRUE(dialog->isVisible());
+}
+
+TEST_F(DesksTest, PreferencesSaveOnlyReorderedUserDesksWhileFullscreenIsActive)
+{
+    test::TemporaryDirectory directory;
+    const auto file = directory.filePath("compositor.conf");
+    {
+        DeskPreferences preferences(desks, file);
+        desks->setDeskName(desk(0), "Work");
+        desks->newDesk(DesksCreationRemovalSource::Api, "Play");
+        desks->newDesk(DesksCreationRemovalSource::Api, "Music");
+        Window *owner = makeWindow();
+        owner->setFullscreen(true);
+        // Work, fullscreen, Play, Music -> fullscreen, Music, Work, Play.
+        desks->reorderDesk(1, 0);
+        desks->reorderDesk(3, 1);
+        ASSERT_EQ(desks->deskOf(owner), desk(0));
+        EXPECT_EQ(desk(0), desks->activeDesk());
+    }
+
+    WindowManager restored(&compositor, &seat);
+    DeskPreferences preferences(restored.desks(), file);
+    ASSERT_EQ(3u, restored.desks()->desks().size());
+    EXPECT_EQ("Music", restored.desks()->deskAt(0)->name());
+    EXPECT_EQ("Work", restored.desks()->deskAt(1)->name());
+    EXPECT_EQ("Play", restored.desks()->deskAt(2)->name());
+    EXPECT_EQ(1, restored.desks()->activeDeskIndex());
+}
+
+TEST_F(DeskAnimationTest, ShortcutsAndSwipesFollowTheReorderedFullscreenSpace)
+{
+    addDesks(1);
+    Desk *origin = desk(0);
+    Window *owner = makeWindow();
+    owner->setFullscreen(true);
+    finish();
+    Desk *space = desks->deskOf(owner);
+    desks->reorderDesk(1, 0);
+    ASSERT_EQ(space, desk(0));
+
+    ASSERT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    ASSERT_TRUE(node->isActive());
+    EXPECT_EQ(origin, desks->targetActiveDesk());
+    desks->reorderDesk(0, 2);
+    EXPECT_EQ(space, desk(0));
+    finish();
+    ASSERT_EQ(origin, desks->activeDesk());
+
+    ASSERT_TRUE(desks->startSwipeAnimation(/*moveLeft=*/true));
+    paint();
+    desks->updateSwipeAnimation(0.9, now);
+    now += 200;
+    desks->endSwipeAnimation(now);
+    finish();
+    EXPECT_EQ(space, desks->activeDesk());
+    EXPECT_EQ(0, desks->activeDeskIndex());
+    EXPECT_TRUE(owner->isVisible());
+}
+
 TEST_F(DesksTest, FullscreenTemporarilySuspendsAllDesksAndRestoresHistory)
 {
     Window *window = makeWindow();

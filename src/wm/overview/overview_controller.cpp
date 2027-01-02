@@ -293,6 +293,9 @@ void OverviewController::rebuild(bool animate, bool keepPlaces)
         const Hit &hit = m_press->hit;
         if (hit.type == Hit::Type::Item && hit.index >= 0 && hit.index < int(m_items.size())) {
             pressedWindow = m_items[hit.index].window;
+        } else if (m_deskDrag) {
+            // The preview order may already put another desk at the press index.
+            pressedDesk = m_deskDrag->desk;
         } else if ((hit.type == Hit::Type::Desk || hit.type == Hit::Type::DeskClose)
                    && hit.bar >= 0 && hit.bar < int(m_barDesks.size()) && hit.index >= 0
                    && hit.index < int(m_barDesks[hit.bar].size())) {
@@ -837,7 +840,7 @@ void OverviewController::move(const base::PointF &location)
         const Hit &hit = m_press->hit;
         if (hit.bar >= 0 && hit.bar < int(m_bars.size()) && hit.index >= 0
             && hit.index < int(m_bars[size_t(hit.bar)].desks.size())
-            && m_barDesks[hit.bar].size() > 1 && !m_barDesks[hit.bar][hit.index]->isFullscreen()) {
+            && m_barDesks[hit.bar].size() > 1) {
             const base::RectF &bounds = m_bars[size_t(hit.bar)].desks[size_t(hit.index)].bounds;
             m_deskDrag = DeskDrag {hit.bar, m_barDesks[size_t(hit.bar)][size_t(hit.index)],
                                    m_press->location.x() - bounds.x(), hit.index};

@@ -500,8 +500,6 @@ void DesksController::reorderDesk(int from, int to)
     const int count = int(list.size());
     if (current().animation || from == to || from < 0 || from >= count || to < 0 || to >= count)
         return;
-    if (list[from]->isFullscreen())
-        return;
     std::unique_ptr<Desk> desk = std::move(list[size_t(from)]);
     list.erase(list.begin() + from);
     list.insert(list.begin() + to, std::move(desk));
