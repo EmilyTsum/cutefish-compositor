@@ -17,8 +17,10 @@ TEST(HdrColorMath, PqRoundTripAndReferenceScaling)
     auto source = core::ColorDescription::bt2020();
     source.transferFunction = core::TransferFunction::St2084Pq;
     source.referenceLuminance = 203.0f;
+    source.maxLuminance = 1000.0f;
     auto target = source;
     target.referenceLuminance = 100.0f;
+    target.maxLuminance = 1000.0f;
     const auto conversion = core::ColorConversion::between(source, target);
     const float signal = core::pqInverseEotf(203.0f);
     EXPECT_NEAR(conversion.apply(signal, signal, signal)[0], core::pqInverseEotf(100.0f), 2e-4f);

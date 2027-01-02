@@ -193,3 +193,52 @@ TEST(ColorDescription, PowerTransferMirrorsNegativeValuesThroughOrigin)
     EXPECT_NEAR(recovered[1], 0.0f, 1e-3f);
     EXPECT_NEAR(recovered[2], 0.0f, 1e-3f);
 }
+
+TEST(ColorDescription, PqReferenceLuminanceMapsToUnitLinearAndRoundTrips)
+{
+    ColorDescription pq = ColorDescription::bt2020();
+    pq.transferFunction = TransferFunction::St2084Pq;
+    pq.referenceLuminance = 100.0f;
+    pq.maxLuminance = 1000.0f;
+
+    ColorDescription linear = ColorDescription::bt2020();
+    linear.transferFunction = TransferFunction::Linear;
+    linear.referenceLuminance = 100.0f;
+    linear.maxLuminance = 1000.0f;
+
+    const float pq100 = pqInverseEotf(100.0f);
+    EXPECT_NEAR(pq100, 0.5081f, 1e-3f);
+
+    const auto toLinear = ColorConversion::between(pq, linear);
+    const auto lin = toLinear.apply(pq100, pq100, pq100);
+    EXPECT_NEAR(lin[0], 1.0f, 1e-3f);
+    EXPECT_NEAR(lin[1], 1.0f, 1e-3f);
+    EXPECT_NEAR(lin[2], 1.0f, 1e-3f);
+
+    const auto toPq = ColorConversion::between(linear, pq);
+    const auto back = toPq.apply(lin[0], lin[1], lin[2]);
+    EXPECT_NEAR(back[0], pq100, 1e-3f);
+}
+
+TEST(ColorDescription, HeadroomMatchedExtLinearPreservesHighlightsUpTo95Percent)
+{
+    ColorDescription src = ColorDescription::displayP3();
+    src.transferFunction = TransferFunction::Linear;
+    src.referenceLuminance = 100.0f;
+    src.maxLuminance = 263.0f;
+
+    ColorDescription dst = ColorDescription::bt2020();
+    dst.transferFunction = TransferFunction::Linear;
+    dst.referenceLuminance = 100.0f;
+    dst.maxLuminance = 263.0f;
+
+    const auto conv = ColorConversion::between(src, dst);
+    // 0.9 * headroom (2.367) passes through 1:1 without premature 0.8*H compression.
+    const auto punch = conv.apply(2.36f, 2.36f, 2.36f);
+    EXPECT_NEAR(punch[0], 2.36f, 1e-3f);
+
+    // Overshoots above headroom still roll off smoothly without hard clipping.
+    const auto over = conv.apply(5.0f, 5.0f, 5.0f);
+    EXPECT_GT(over[0], 2.49f);
+    EXPECT_LT(over[0], 2.63f);
+}
