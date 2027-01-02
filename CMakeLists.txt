@@ -228,6 +228,8 @@ add_library(cutefish-display STATIC
     src/display/display_transform.h
     src/display/mirror_transform.cpp
     src/display/mirror_transform.h
+    src/display/panel_notch.cpp
+    src/display/panel_notch.h
     src/display/display_types.cpp
     src/display/display_types.h
     src/display/edid.cpp

@@ -246,6 +246,7 @@ public:
     {
         shell::MenuBarAppMenusHost host;
         host.bar = this;
+        host.split = [this] { return split; };
         host.menuBar = menuBar;
         host.closePanels = [this] { ++panelCloses; };
         host.closeTrayMenu = [this] { ++trayCloses; };
@@ -259,6 +260,7 @@ public:
     ui::View *slot = nullptr;
     shell::MenuBarAppMenus *appMenus = nullptr;
     bool light = false;
+    bool split = false;
     int panelCloses = 0;
     int trayCloses = 0;
 
@@ -545,6 +547,39 @@ TEST_F(AppMenusTest, TheUserMenuOpensUnderItsPlateAndClosesOnASecondClick)
     click(700, 500);
     EXPECT_EQ(-1, view->currentIndex());
     EXPECT_TRUE(manager.popupGrabs().empty());
+}
+
+TEST_F(AppMenusTest, OverflowOpensTheExportedSubmenusAndKeepsActionsWorking)
+{
+    const auto menu = desktopMenus();
+    const auto desktop = showDesktop(menu);
+    menu->rename(1, std::string(160, 'W'));
+    ASSERT_TRUE(test::runUntil([&] { return view->model().rows()[2].title.size() == 160; }));
+    bar->split = true;
+    view->requestLayout();
+    frame();
+    ASSERT_FALSE(view->entry(2)->isVisible());
+    ASSERT_FALSE(view->entry(3)->isVisible());
+    const auto &children = view->children();
+    const auto button = std::ranges::find_if(children, [](const auto &child) { return child->name() == "overflow"; });
+    ASSERT_NE(button, children.end());
+    ASSERT_TRUE((*button)->isVisible());
+    const auto rect = (*button)->geometry();
+    EXPECT_LE(rect.x + rect.width, view->geometry().width);
+    click(rect.x + rect.width / 2, 16);
+    ASSERT_NE(nullptr, view->openMenu());
+    ASSERT_NE(nullptr, view->openMenu()->submenu(0));
+    key(KEY_DOWN);
+    key(KEY_RIGHT);
+    EXPECT_EQ(1, menu->prepared(1));
+    key(KEY_ENTER);
+    EXPECT_EQ(std::vector<int32_t> {10}, menu->activated);
+    EXPECT_EQ(-1, view->currentIndex());
+    bar->split = false;
+    view->requestLayout();
+    frame();
+    EXPECT_TRUE(view->entry(2)->isVisible());
+    EXPECT_FALSE((*button)->isVisible());
 }
 
 TEST_F(AppMenusTest, TheDesktopShowsItsMainMenu)

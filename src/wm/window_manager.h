@@ -282,6 +282,14 @@ public:
 
     base::Rect outputBounds() const;
     base::Rect outputBoundsFor(const Window *window) const;
+    base::Rect fullscreenBoundsFor(const base::Rect &output) const;
+    int notchTopFor(const base::Rect &output) const;
+    void setMenuBarPolicy(MenuBarPolicy policy);
+    const MenuBarPolicy &menuBarPolicy() const { return m_menuBarPolicy; }
+    void setNotchBars(const std::vector<base::Rect> &bars);
+    bool hasNotchBar(const base::Rect &output) const;
+    base::Signal<> menuBarPolicyChanged;
+    base::Signal<> notchBarsChanged;
     void setWindowOutput(Window *window, const std::string &waylandName);
     void clearWindowOutput(Window *window);
     void setOutputBounds(const base::Rect &bounds);
@@ -311,6 +319,8 @@ public:
         // The wl_output name.
         std::string name;
         bool primary = false;
+        display::DisplayNotchGeometry notch {};
+        int notchTop = 0;
 
         bool operator==(const OutputArea &) const = default;
     };
@@ -403,6 +413,8 @@ private:
     std::unique_ptr<OverviewController> m_overview;
     std::unique_ptr<ShowDesktopController> m_showDesktop;
     std::unique_ptr<StatusItems> m_statusItems;
+    MenuBarPolicy m_menuBarPolicy;
+    std::vector<scene::Node *> m_notchBars;
     std::vector<scene::Node *> m_deskOverlays;
     bool m_dockTransitionsAbovePanels = true;
     scene::MinimizeEffect m_minimizeEffect = scene::MinimizeEffect::Scale;

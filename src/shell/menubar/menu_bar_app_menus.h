@@ -22,6 +22,7 @@ struct MenuBarAppMenusHost {
     std::function<void()> closeTrayMenu;
     // In the bar window's coordinates.
     std::function<ui::RectF()> availableGeometry;
+    std::function<bool()> split;
 };
 
 class MenuBarAppMenus : public ui::View

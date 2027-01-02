@@ -152,6 +152,9 @@ WindowManager::WindowManager(compositor::Compositor *compositor, input::Seat *se
 
 WindowManager::~WindowManager()
 {
+    for (scene::Node *bar : m_notchBars)
+        bar->parent()->removeChild(bar);
+    m_notchBars.clear();
     m_activation.removeObserver(this);
     m_statusItems.reset();
     m_showDesktop.reset();
@@ -320,6 +323,67 @@ base::Rect WindowManager::outputBoundsFor(const Window *window) const
     return m_outputBounds;
 }
 
+int WindowManager::notchTopFor(const base::Rect &output) const
+{
+    if (!m_menuBarPolicy.notchEnabled || !m_displayManager || !m_displayManager->applied())
+        return 0;
+    for (const auto &logical : m_displayManager->applied()->logicalDisplays) {
+        if (logical.bounds == output && logical.notch.autoHeight > 0) {
+            const int top = std::max(MenuBarPolicy::kHeight,
+                                     logical.notch.autoHeight + m_menuBarPolicy.notchHeightOffset);
+            return top < output.height() ? top : 0;
+        }
+    }
+    return 0;
+}
+
+base::Rect WindowManager::fullscreenBoundsFor(const base::Rect &output) const
+{
+    return output.adjusted(0, notchTopFor(output), 0, 0);
+}
+
+void WindowManager::setMenuBarPolicy(MenuBarPolicy policy)
+{
+    policy.notchHeightOffset = std::clamp(policy.notchHeightOffset, -16, 16);
+    if (m_menuBarPolicy == policy)
+        return;
+    const auto previous = std::exchange(m_menuBarPolicy, policy);
+    if (previous.notchEnabled != policy.notchEnabled
+        || previous.notchHeightOffset != policy.notchHeightOffset) {
+        for (Window *window : std::vector<Window *>(m_stackingOrder)) {
+            if (hasWindow(window) && window->state()->isFullscreen())
+                window->state()->onEvent(WMEvent(WMEventType::WorkAreaChanged));
+        }
+        notifyOutputsChanged();
+    }
+    menuBarPolicyChanged();
+}
+
+bool WindowManager::hasNotchBar(const base::Rect &output) const
+{
+    return std::ranges::any_of(m_notchBars, [&](const scene::Node *bar) {
+        return bar->geometry().intersects(output);
+    });
+}
+
+void WindowManager::setNotchBars(const std::vector<base::Rect> &bars)
+{
+    scene::Node *container = m_compositor ? m_compositor->surfaceContainer() : nullptr;
+    if (!container || std::ranges::equal(m_notchBars, bars, {}, &scene::Node::geometry))
+        return;
+    for (scene::Node *bar : m_notchBars)
+        container->removeChild(bar);
+    m_notchBars.clear();
+    for (const base::Rect &bounds : bars) {
+        auto bar = std::make_unique<scene::FullscreenBarNode>();
+        bar->setGeometry(bounds);
+        m_notchBars.push_back(container->addChild(std::move(bar)));
+    }
+    restackScene();
+    notchBarsChanged();
+    m_compositor->scheduleRepaint();
+}
+
 void WindowManager::setWindowOutput(Window *window, const std::string &waylandName)
 {
     if (window)
@@ -454,7 +518,8 @@ std::vector<WindowManager::OutputArea> WindowManager::outputAreas() const
         for (const auto &logical : m_displayManager->applied()->logicalDisplays) {
             if (!logical.bounds.isEmpty())
                 areas.push_back({logical.bounds, restingWorkAreaForOutput(logical.bounds),
-                                 logical.scale.value(), logical.waylandName, logical.primary});
+                                 logical.scale.value(), logical.waylandName, logical.primary,
+                                 logical.notch, notchTopFor(logical.bounds)});
         }
     }
     if (areas.empty() && !m_outputBounds.isEmpty()) {
@@ -867,6 +932,7 @@ void WindowManager::restackScene()
                 node && node->parent() == container)
                 managedNodes.push_back(node);
         }
+        managedNodes.insert(managedNodes.end(), m_notchBars.begin(), m_notchBars.end());
         for (scene::Node *overlay : m_deskOverlays) {
             if (overlay->parent() == container)
                 managedNodes.push_back(overlay);

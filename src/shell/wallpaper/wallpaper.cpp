@@ -250,7 +250,8 @@ void Wallpaper::updateOutputs()
             screen->node->setColor(kBlack);
             screen->captureNode = std::make_unique<CaptureNode>(screen->node, m_shell->windowManager());
         }
-        const int barRows = barRowsFor(output.bounds.size(), output.pixelSize);
+        const int barRows = barRowsFor(output.bounds.size(), output.pixelSize,
+                                       std::max(output.notchTop, BarBackdrop::kBarHeight));
         const bool reloads = fresh || output.pixelSize != screen->device || barRows != screen->barRows
                 || output.primary != screen->output.primary;
         screen->output = output;
@@ -311,9 +312,9 @@ void Wallpaper::reload(Screen &screen)
     tryCommit(screen);
 }
 
-int Wallpaper::barRowsFor(const base::Size &size, const base::Size &deviceSize)
+int Wallpaper::barRowsFor(const base::Size &size, const base::Size &deviceSize, int height)
 {
-    return int(std::lround(double(BarBackdrop::kBarHeight) * deviceSize.height() / std::max(1, size.height())));
+    return int(std::lround(double(height) * deviceSize.height() / std::max(1, size.height())));
 }
 
 std::shared_ptr<void> Wallpaper::loadPicture(const std::string &path, const base::Size &size,
@@ -456,8 +457,9 @@ void Wallpaper::updateGradient()
         const bool shows = screen->output.primary && m_judged && m_style.gradientVisible && !m_gradientSuppressed
                 && !render::opaqueBackdrop()
                 && (screen->showingImage || screen->showingColor);
+        const int height = std::max(screen->output.notchTop * 3, BarBackdrop::kGradientHeight);
         screen->node->setGradient(shows ? std::optional<scene::WallpaperNode::Gradient>(
-                                                  {m_style.gradientColor, BarBackdrop::kGradientHeight})
+                                                  {m_style.gradientColor, height})
                                         : std::nullopt);
     }
 }

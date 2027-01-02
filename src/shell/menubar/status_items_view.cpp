@@ -42,6 +42,18 @@ double StatusItemsView::preferredWidth() const
     return width;
 }
 
+double StatusItemsView::widthThatFits(double available) const
+{
+    double width = 0;
+    for (auto it = m_slots.rbegin(); it != m_slots.rend(); ++it) {
+        const double next = width + (*it)->item()->width() + 2 * kInset;
+        if (next > available)
+            break;
+        width = next;
+    }
+    return width;
+}
+
 void StatusItemsView::rebuild()
 {
     std::vector<StatusItemSlot *> slots;
@@ -90,14 +102,24 @@ void StatusItemsView::layout()
 void StatusItemsView::placeItems()
 {
     const ui::PointF origin = mapToWindow({0, 0});
-    double cursor = origin.x;
+    double cursor = origin.x + geometry().width - preferredWidth();
     const double height = geometry().height;
-    for (StatusItemSlot *slot : m_slots) {
+    // Dismissing an overflowing item's popup can rebuild the slot list.
+    for (StatusItemSlot *slot : std::vector<StatusItemSlot *>(m_slots)) {
+        if (!slot->item())
+            continue;
         const double itemX = std::round(cursor + kInset);
         const double width = slot->item()->width() + 2 * kInset;
         slot->setGeometry({itemX - kInset - origin.x, 0, width, height});
-        slot->item()->place({int(itemX), int(std::lround(origin.y))});
-        cursor = itemX - kInset + width;
+        // The toolkit clip cannot clip a Wayland subsurface. Detach a slot
+        // that would straddle the cutout, including its highlight padding.
+        const bool fits = cursor >= origin.x;
+        slot->setVisible(fits);
+        if (fits)
+            slot->item()->place({int(itemX), int(std::lround(origin.y))});
+        else
+            slot->item()->unplace();
+        cursor += width;
     }
 }
 

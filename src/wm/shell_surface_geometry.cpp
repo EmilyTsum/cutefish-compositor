@@ -257,8 +257,18 @@ base::Size ShellSurface::initialSizeForState(WindowStateType stateType) const
             workArea = m_manager->workAreaFor(nullptr);
         return insets.inset(workArea.size());
     }
-    case WindowStateType::Fullscreen:
-        return m_manager->outputBoundsFor(m_window).size();
+    case WindowStateType::Fullscreen: {
+        base::Rect output = m_initialOutput;
+        if (!m_fullscreenOutputName.empty()) {
+            for (const auto &area : m_manager->outputAreas()) {
+                if (area.name == m_fullscreenOutputName)
+                    output = area.bounds;
+            }
+        }
+        if (output.isEmpty())
+            output = m_manager->outputBoundsFor(nullptr);
+        return m_manager->fullscreenBoundsFor(output).size();
+    }
     case WindowStateType::Normal:
     case WindowStateType::Minimized:
     case WindowStateType::PrimarySnapped:

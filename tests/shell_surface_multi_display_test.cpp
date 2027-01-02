@@ -173,6 +173,44 @@ TEST_F(MultiDisplayShellSurfaceTest, ADialogFollowsItsParentsOutput)
     EXPECT_EQ(base::Rect(1350, 210, 100, 80), dialog->window()->bounds());
 }
 
+TEST_F(MultiDisplayShellSurfaceTest, FullscreenUsesOnlyTheRequestedOutputsNotch)
+{
+    auto secondary = logicalDisplay("b", kSecondary, false);
+    secondary.notch = {34, 10, 340, 460, 790};
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true), secondary},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+    const base::Rect safe(1000, 34, 800, 566);
+    EXPECT_EQ(kPrimary, manager.fullscreenBoundsFor(kPrimary));
+    EXPECT_EQ(safe, manager.fullscreenBoundsFor(kSecondary));
+
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeShell(&recorder);
+    shell->setToplevel();
+    shell->setFullscreenOutput("Cutefish-b");
+    shell->setFullscreen(true);
+    shell->rootSurface()->commit();
+    ASSERT_EQ(1u, recorder->configures.size());
+    EXPECT_EQ(safe.size(), recorder->configures.back().size);
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), safe.size());
+    shell->rootSurface()->commit();
+    ASSERT_NE(nullptr, shell->window());
+    EXPECT_EQ(safe, shell->window()->bounds());
+
+    manager.setMenuBarPolicy({.notchHeightOffset = 100});
+    EXPECT_EQ(16, manager.menuBarPolicy().notchHeightOffset);
+    EXPECT_EQ(base::Rect(1000, 50, 800, 550), shell->window()->bounds());
+    manager.setMenuBarPolicy({.notchHeightOffset = -100});
+    EXPECT_EQ(-16, manager.menuBarPolicy().notchHeightOffset);
+    EXPECT_EQ(base::Rect(1000, 32, 800, 568), shell->window()->bounds());
+    manager.setMenuBarPolicy({.notchEnabled = false});
+    EXPECT_EQ(kSecondary, shell->window()->bounds());
+    manager.setMenuBarPolicy({});
+    shell->setFullscreenOutput("Cutefish-a");
+    EXPECT_EQ(kPrimary, shell->window()->bounds());
+}
+
 TEST_F(MultiDisplayShellSurfaceTest, LeavingFullscreenOnAnotherOutputRestoresTheOldBounds)
 {
     pointerAt(base::PointF(100, 100));

@@ -6,6 +6,7 @@
 #define CUTEFISH_SHELL_MENUBAR_MENU_BAR_H_
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +22,7 @@
 #include "shell/menubar/power_actions.h"
 #include "shell/menubar/status_notifier_watcher.h"
 #include "shell/menubar/system_tray_model.h"
+#include "wm/types.h"
 
 namespace cutefish::powerprofiles {
 class PowerProfiles;
@@ -84,6 +86,14 @@ public:
 
     base::Signal<> backgroundChanged;
 
+    const wm::MenuBarPolicy &policy() const { return m_policy; }
+    void setFullscreenMode(const std::string &mode);
+    void setNotchMode(const std::string &mode);
+    void setNotchHeightOffset(int offsetPx);
+    base::Signal<> policyChanged;
+    std::function<bool()> notchDetected;
+    std::function<int()> notchAutoHeight;
+
 private:
     static constexpr int kControlCount = 4;
 
@@ -107,6 +117,10 @@ private:
     base::Job m_controlsLoad;
     std::array<bool, kControlCount> m_controlShown {true, true, true, false};
     std::array<bool, kControlCount> m_controlSet {};
+    wm::MenuBarPolicy m_policy;
+    bool m_fullscreenSet = false;
+    bool m_notchSet = false;
+    bool m_offsetSet = false;
     bool m_backgroundShown = false;
     bool m_backgroundSet = false;
     bool m_twentyFourTime = false;

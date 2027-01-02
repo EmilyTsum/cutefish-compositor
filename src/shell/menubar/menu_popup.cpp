@@ -74,14 +74,21 @@ struct MenuPopup::State {
 };
 
 MenuPopup::MenuPopup(compositor::MenuModel *menu, int32_t id, ShortcutText shortcutText)
-    : m_id(id)
-    , m_state(std::make_shared<State>())
+    : MenuPopup(menu, std::move(shortcutText))
+{
+    m_id = id;
+    wire(m_state, *m_menu, m_id, true);
+}
+
+MenuPopup::MenuPopup(compositor::MenuModel *menu, ShortcutText shortcutText)
+    : m_state(std::make_shared<State>())
     , m_menu(std::make_unique<ui::Menu>())
 {
     m_state->model = menu;
     m_state->owner = this;
     m_state->shortcutText = std::move(shortcutText);
-    wire(m_state, *m_menu, m_id, true);
+    if (!menu)
+        return;
     std::weak_ptr<State> weak = m_state;
     m_subscriptions.push_back(menu->menuUpdated.connect([weak](int32_t updated) {
         if (const std::shared_ptr<State> state = weak.lock())
@@ -94,6 +101,11 @@ MenuPopup::MenuPopup(compositor::MenuModel *menu, int32_t id, ShortcutText short
         if (const compositor::MenuItem *item = state->model->item(changed))
             update(state, item->parent);
     }));
+}
+
+void MenuPopup::addSubmenu(const std::string &title, int32_t id)
+{
+    wire(m_state, *m_menu->addSubmenu(title), id, false);
 }
 
 MenuPopup::~MenuPopup()

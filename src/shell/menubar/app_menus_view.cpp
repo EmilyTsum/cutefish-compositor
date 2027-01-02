@@ -4,6 +4,7 @@
 
 #include "shell/menubar/app_menus_view.h"
 
+#include <algorithm>
 #include <optional>
 
 #include <pwd.h>
@@ -120,6 +121,21 @@ AppMenusView::AppMenusView(Shell *shell, MenuBarAppMenusHost host)
     : m_host(std::move(host))
 {
     setName("app-menus-view");
+    m_overflow = addChild<Entry>(m_host.bar, AppMenusModel::Row {AppMenusModel::Kind::Menu, "…"});
+    m_overflow->setName("overflow");
+    m_overflow->setVisible(false);
+    m_overflow->onClicked = [this](const ui::PointerEvent &event) {
+        if (event.button != ui::MouseButton::Left)
+            return;
+        if (m_currentIndex == int(m_entries.size()))
+            close();
+        else
+            open(int(m_entries.size()));
+    };
+    m_overflow->onEntered = [this] {
+        if (m_currentIndex >= 0 && m_currentIndex != int(m_entries.size()))
+            open(int(m_entries.size()));
+    };
     MenuBar *menuBar = m_host.menuBar;
     m_model = std::make_unique<AppMenusModel>(shell, menuBar ? &menuBar->appMenuRegistrar() : nullptr,
                                               menuBar ? &menuBar->powerActions() : nullptr);
@@ -173,6 +189,7 @@ void AppMenusView::setUserIcon(const std::string &file)
 
 void AppMenusView::barChanged()
 {
+    m_overflow->updateLook();
     for (Entry *entry : m_entries)
         entry->updateLook();
     requestLayout();
@@ -180,6 +197,8 @@ void AppMenusView::barChanged()
 
 void AppMenusView::rebuildEntries()
 {
+    if (m_currentIndex == int(m_entries.size()))
+        close();
     const std::vector<AppMenusModel::Row> &rows = m_model->rows();
 
     size_t keep = 0;
@@ -240,36 +259,60 @@ void AppMenusView::flash(size_t row)
         return;
     endFlash();
     m_flashIndex = int(row);
-    m_entries[row]->setChecked(true);
+    (row < m_firstHidden ? m_entries[row] : m_overflow)->setChecked(true);
 }
 
 void AppMenusView::endFlash()
 {
     if (m_flashIndex >= 0 && size_t(m_flashIndex) < m_entries.size() && m_flashIndex != m_currentIndex)
         m_entries[size_t(m_flashIndex)]->setChecked(false);
+    if (m_flashIndex >= 0)
+        m_overflow->setChecked(false);
     m_flashIndex = -1;
 }
 
 void AppMenusView::layout()
 {
-    double x = 0;
     const double height = geometry().height;
+    const double button = m_overflow->preferredWidth();
+    double total = 0;
+    if (m_host.split && m_host.split()) {
+        for (const Entry *entry : m_entries)
+            total += entry->preferredWidth();
+    }
+    const bool overflow = total > geometry().width;
+    size_t first = 0;
+    double x = 0;
     for (Entry *entry : m_entries) {
         const double width = entry->preferredWidth();
+        if (overflow && x + width + button > geometry().width)
+            break;
         entry->setGeometry({x, 0, width, height});
         x += width;
+        ++first;
     }
+    if ((overflow || m_overflow->isVisible()) && m_firstHidden != first && m_currentIndex >= 0
+        && size_t(m_currentIndex) >= std::min(first, m_firstHidden))
+        close();
+    m_firstHidden = first;
+    for (size_t i = 0; i < m_entries.size(); ++i)
+        m_entries[i]->setVisible(i < first);
+    m_overflow->setVisible(first < m_entries.size());
+    m_overflow->setGeometry({x, 0, button, height});
 }
 
 void AppMenusView::open(int index, bool keyboard)
 {
-    if (index < 0 || size_t(index) >= m_entries.size())
+    const bool overflow = index == int(m_entries.size());
+    if (index < 0 || index > int(m_entries.size()) || (overflow && !m_overflow->isVisible()))
         return;
-    Entry *entry = m_entries[size_t(index)];
+    if (overflow && m_currentIndex == index)
+        return;
+    Entry *entry = overflow || size_t(index) >= m_firstHidden ? m_overflow : m_entries[size_t(index)];
     ui::Window *window = this->window();
     if (!window)
         return;
-    ui::Menu *menu = m_model->menuAt(size_t(index));
+    ui::Menu *menu = overflow ? m_model->overflowMenu(m_firstHidden) : m_model->menuAt(size_t(index));
     if (!menu)
         return;
 
@@ -286,6 +329,7 @@ void AppMenusView::open(int index, bool keyboard)
     endFlash();
     m_currentIndex = index;
     m_openMenu = menu;
+    m_overflow->setChecked(entry == m_overflow);
     for (size_t i = 0; i < m_entries.size(); ++i)
         m_entries[i]->setChecked(int(i) == m_currentIndex);
 
@@ -310,6 +354,7 @@ void AppMenusView::close()
     ui::Menu *menu = m_openMenu;
     m_currentIndex = -1;
     m_openMenu = nullptr;
+    m_overflow->setChecked(false);
     for (Entry *entry : m_entries)
         entry->setChecked(false);
     if (menu) {
@@ -330,9 +375,14 @@ void AppMenusView::onMenuClosed()
 
 void AppMenusView::step(int step)
 {
-    const int count = int(m_entries.size());
+    const int count = int(m_firstHidden) + int(m_overflow->isVisible());
+    const int current = std::min(m_currentIndex, int(m_firstHidden));
     for (int offset = 1; offset < count; ++offset) {
-        const int index = ((m_currentIndex + step * offset) % count + count) % count;
+        const int index = ((current + step * offset) % count + count) % count;
+        if (index == int(m_firstHidden)) {
+            open(int(m_entries.size()), true);
+            return;
+        }
         if (m_model->hasMenu(size_t(index))) {
             open(index, true);
             return;

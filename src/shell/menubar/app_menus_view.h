@@ -65,6 +65,8 @@ private:
     std::unique_ptr<AppMenusModel> m_model;
     std::unique_ptr<accounts::UserAccount> m_account;
     std::vector<Entry *> m_entries;
+    Entry *m_overflow = nullptr;
+    size_t m_firstHidden = 0;
     std::string m_userIcon;
     ui::Color m_userColor;
     int m_currentIndex = -1;

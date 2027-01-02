@@ -2,11 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 #include "base/geometry.h"
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/pointer.h"
@@ -85,6 +88,7 @@ protected:
     testsupport::FakeRenderer renderer;
     input::Seat seat {&compositor};
     input::InputManager input {&seat};
+    display::DisplayManager displays;
     WindowManager manager {&compositor, &seat};
     DockLayoutManager layout {&manager};
 
@@ -689,6 +693,63 @@ TEST_F(DockLayoutTest, SideDockLeavesThroughItsOwnEdge)
     moveTo(base::PointF(2, 400));
     waitForReveal();
     EXPECT_TRUE(isShown());
+}
+
+TEST_F(DockLayoutTest, NotchedFullscreenKeepsTheBarOrRevealsItWithoutPushing)
+{
+    display::DisplaySnapshot panel;
+    panel.sessionId = display::DisplayId("internal");
+    panel.persistentKey = panel.portKey = panel.connectorName = "eDP-1";
+    panel.devicePath = "/dev/dri/card7";
+    panel.physicalSizeMm = {300, 200};
+    panel.modes = {{kOutput.size(), 60000, 148500, 1100, 850, 0, "mode", true}};
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1, {panel}}));
+    display::LogicalDisplay screen {panel.sessionId, {panel.sessionId}, panel.connectorName, kOutput,
+                                    kOutput, {}, display::DisplayRotation::Normal, true, {34, 20, 420, 580, 980}};
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 1, {panel}, {screen}, {}}));
+    manager.setDisplayManager(&displays);
+    Window *bar = makeWindow({0, 0, 1000, 34});
+    bar->setRole(WindowRole::Panel);
+    Window *window = makeWindow({100, 100, 300, 200});
+    window->activate();
+    window->setFullscreen(true);
+    finishSlide();
+    EXPECT_EQ(base::Rect(0, 34, 1000, 766), window->bounds());
+    EXPECT_TRUE(manager.hasNotchBar(kOutput));
+    const auto &nodes = surfaceContainer->children();
+    const auto strip = std::ranges::find_if(nodes, [](scene::Node *node) {
+        return dynamic_cast<scene::FullscreenBarNode *>(node) != nullptr;
+    });
+    ASSERT_NE(nodes.end(), strip);
+    EXPECT_EQ(base::Rect(0, 0, 1000, 34), (*strip)->geometry());
+    EXPECT_EQ(scene::Node::Content::Opaque, (*strip)->content());
+    EXPECT_LT(std::ranges::find(nodes, window->node()), strip);
+    EXPECT_LT(strip, std::ranges::find(nodes, bar->node()));
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(bar));
+    EXPECT_FALSE(isShown());
+
+    manager.setMenuBarPolicy({.fullscreen = FullscreenMenuBarMode::AutoHide});
+    finishSlide();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(bar));
+    moveTo({500, 2});
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(bar));
+    waitForReveal();
+    finishSlide();
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(bar));
+    window->rootSurface()->setFullscreenBars(40, true);
+    EXPECT_EQ(base::Point(), window->presentationOffset());
+
+    manager.setMenuBarPolicy({.fullscreen = FullscreenMenuBarMode::Hidden});
+    finishSlide();
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(bar));
+    EXPECT_TRUE(manager.hasNotchBar(kOutput));
+    manager.setMenuBarPolicy({});
+    finishSlide();
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(bar));
+    EXPECT_EQ(base::Point(), window->presentationOffset());
+    window->setFullscreen(false);
+    EXPECT_FALSE(manager.hasNotchBar(kOutput));
 }
 
 TEST_F(DockLayoutTest, TopPanelTellsAFullscreenWindowAndPushesItWhenAsked)

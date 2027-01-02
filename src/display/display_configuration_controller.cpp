@@ -382,7 +382,10 @@ DisplayConfigurationController::makeApplied(const HardwareSnapshot &hardware,
         applied.logicalDisplays.push_back(
                 {request.display, destinations,
                  physical ? physical->connectorName : request.display.value(), bounds, bounds,
-                 request.scale, request.rotation, request.display == validated.normalized.primary});
+                 request.scale, request.rotation, request.display == validated.normalized.primary,
+                 physical && request.rotation == DisplayRotation::Normal
+                         ? physical->notch.logical(request.scale, request.mode.pixelSize)
+                         : DisplayNotchGeometry {}});
     }
     return applied;
 }

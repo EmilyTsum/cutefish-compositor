@@ -224,6 +224,7 @@ set_tests_properties(fractional_scale_pixel_test PROPERTIES ENVIRONMENT "LIBGL_A
 
 cutefish_add_test(output_scale_test cutefish-input)
 cutefish_add_test(display_types_test cutefish-display)
+cutefish_add_test(panel_notch_test cutefish-display)
 cutefish_add_test(edid_test cutefish-display)
 cutefish_add_test(display_preferences_test cutefish-display)
 cutefish_add_test(look_test cutefish-core)

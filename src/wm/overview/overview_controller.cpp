@@ -168,7 +168,9 @@ void OverviewController::buildBars()
     for (const auto &output : m_manager->outputAreas()) {
         const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
         const int top = output.bounds.top();
-        const double margin = std::round((work.top() - top + kBarPadding) / 2.0);
+        const double margin = output.notchTop > 0
+                ? output.notchTop + kBarPadding / 2
+                : std::round((work.top() - top + kBarPadding) / 2.0);
         scene::OverviewDeskBarNode::Bar bar;
         bar.output = output.bounds;
         std::vector<Desk *> barDesks;

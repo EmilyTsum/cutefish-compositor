@@ -26,15 +26,17 @@ namespace cutefish::scene {
 namespace {
 
 // An animation steps only when drawn, so one anywhere in the scene keeps composition going.
-bool hasAnimation(const Node &node)
+bool requiresComposition(const Node &node, const base::Rect &output)
 {
     if (!node.isVisible() && !node.paintsWhenHidden())
         return false;
     if (const auto *animation = dynamic_cast<const WindowAnimation *>(&node);
         animation && animation->paintsSubtree())
         return true;
-    return std::any_of(node.children().begin(), node.children().end(), [](const Node *child) {
-        return hasAnimation(*child);
+    if (dynamic_cast<const FullscreenBarNode *>(&node) && node.absoluteGeometry().intersects(output))
+        return true;
+    return std::any_of(node.children().begin(), node.children().end(), [&](const Node *child) {
+        return requiresComposition(*child, output);
     });
 }
 
@@ -259,12 +261,14 @@ OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t max
                             double outputScale)
 {
     OverlayPlan plan;
-    if (outputSize.isEmpty() || outputScale <= 0 || hasAnimation(root))
+    if (outputSize.isEmpty() || outputScale <= 0)
         return plan;
 
     const base::Rect outputRect(base::Point(0, 0),
                            base::Size(int(std::ceil(outputSize.width() / outputScale)),
                                  int(std::ceil(outputSize.height() / outputScale))));
+    if (requiresComposition(root, outputRect))
+        return plan;
     std::vector<SceneItem> items;
     flatten(root, outputRect, items);
 

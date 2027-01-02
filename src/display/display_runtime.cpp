@@ -32,6 +32,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
 
 namespace cutefish::display {
@@ -231,6 +232,11 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
                    || base::strings::startsWith(connector, "DSI", CaseSensitivity::Insensitive))
                 ? cutefish::display::DisplayConnectionType::Internal
                 : cutefish::display::DisplayConnectionType::External;
+        if (nativeBackend) {
+            const auto card = std::filesystem::path(physical.devicePath).filename().string();
+            const auto path = std::filesystem::path("/sys/class/drm") / (card + '-' + connector);
+            physical.notch = readPanelNotch(path, physical.connectionType == DisplayConnectionType::Internal);
+        }
         physical.capabilities = cutefish::display::DisplayCapability::Scale
                 | cutefish::display::DisplayCapability::Rotation
                 | cutefish::display::DisplayCapability::SoftwareMirror
@@ -285,6 +291,9 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
         logical.workArea = logical.bounds;
         logical.scale = model->scale;
         logical.primary = index == 0;
+        const auto physical = std::ranges::find(snapshot.displays, id, &DisplaySnapshot::sessionId);
+        if (physical != snapshot.displays.end())
+            logical.notch = physical->notch.logical(model->scale, model->pixelSize);
         logicalDisplays.push_back(logical);
         views.push_back({model->displayId, logical.bounds, logical.scale, model->name});
         topology.push_back(logical.bounds);

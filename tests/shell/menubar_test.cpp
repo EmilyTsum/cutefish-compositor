@@ -859,6 +859,39 @@ TEST(MenuBarTest, ServesOrgCutefishMenuBar)
     EXPECT_NE(xml.find("name=\"batteryPercentage\""), std::string::npos);
 }
 
+TEST(MenuBarTest, NotchQueriesIgnoreThePolicyAndChangesPersist)
+{
+    test::TemporaryDirectory directory;
+    directory.write("shell.conf", "[MenuBar]\nFullscreenMode=hidden\nNotchMode=off\nNotchHeightOffset=-99\n");
+    shell::MenuBar menuBar(sessionBus(), dbus::Connection::system(core::mainLoop()), nullptr,
+                           directory.filePath("shell.conf"));
+    ASSERT_TRUE(test::runUntil([&] { return !menuBar.policy().notchEnabled; }));
+    EXPECT_EQ(wm::FullscreenMenuBarMode::Hidden, menuBar.policy().fullscreen);
+    EXPECT_EQ(-16, menuBar.policy().notchHeightOffset);
+    menuBar.notchDetected = [] { return true; };
+    menuBar.notchAutoHeight = [] { return 34; };
+    ASSERT_TRUE(menuBar.registerServices());
+    test::DBusTestClient settings;
+    const auto call = [&](const std::string &method, const auto &...args) {
+        return settings.call("org.cutefish.MenuBar", "/MenuBar", "org.cutefish.MenuBar", method, args...);
+    };
+    EXPECT_EQ(true, call("notchDetected").value<bool>());
+    EXPECT_EQ(34, call("notchAutoHeight").value<int32_t>());
+    call("setFullscreenMode", std::string("auto-hide"));
+    call("setNotchMode", std::string("auto"));
+    call("setNotchHeightOffset", int32_t(100));
+    call("setFullscreenMode", std::string("invalid"));
+    call("setNotchMode", std::string("invalid"));
+    EXPECT_EQ(wm::FullscreenMenuBarMode::AutoHide, menuBar.policy().fullscreen);
+    EXPECT_TRUE(menuBar.policy().notchEnabled);
+    EXPECT_EQ(16, menuBar.policy().notchHeightOffset);
+    shell::waitForFileThread();
+    const base::Settings saved(directory.filePath("shell.conf"));
+    EXPECT_EQ("auto-hide", saved.stringValue("MenuBar/FullscreenMode"));
+    EXPECT_EQ("auto", saved.stringValue("MenuBar/NotchMode"));
+    EXPECT_EQ(16, saved.intValue("MenuBar/NotchHeightOffset"));
+}
+
 TEST(MenuBarTest, ReadsTheBackgroundFromItsFile)
 {
     test::TemporaryDirectory directory;

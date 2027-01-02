@@ -193,6 +193,17 @@ private:
     render::Color m_color;
 };
 
+// The compositor must keep the entire output composed while the strip is visible.
+class FullscreenBarNode final : public ColorNode
+{
+public:
+    FullscreenBarNode()
+        : ColorNode({0, 0, 0, 1}, "fullscreen-notch-bar")
+    {
+        setEventTargetingBlocked(true);
+    }
+};
+
 // Textured quad. The texture is not owned.
 class TextureNode : public Node
 {
