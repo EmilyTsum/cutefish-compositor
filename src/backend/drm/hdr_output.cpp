@@ -102,6 +102,32 @@ bool shouldUpdateAdvertisedHeadroom(float previousRatio, float nextRatio)
     return std::abs(nextRatio - previousRatio) / previousRatio >= 0.02f;
 }
 
+bool shouldUpdateAdvertisedColor(const core::ColorDescription &previous,
+                                 const core::ColorDescription &next)
+{
+    if (!std::isfinite(next.referenceLuminance) || next.referenceLuminance <= 0.0f
+        || !std::isfinite(next.maxLuminance) || next.maxLuminance <= 0.0f)
+        return false;
+    if (!std::isfinite(previous.referenceLuminance) || previous.referenceLuminance <= 0.0f
+        || !std::isfinite(previous.maxLuminance) || previous.maxLuminance <= 0.0f)
+        return true;
+    const bool prevWireHdr =
+            std::lround(previous.maxLuminance) > std::lround(previous.referenceLuminance);
+    const bool nextWireHdr =
+            std::lround(next.maxLuminance) > std::lround(next.referenceLuminance);
+    if (prevWireHdr != nextWireHdr)
+        return true;
+    const float prevRatio = previous.maxLuminance / previous.referenceLuminance;
+    const float nextRatio = next.maxLuminance / next.referenceLuminance;
+    if (shouldUpdateAdvertisedHeadroom(prevRatio, nextRatio))
+        return true;
+    if (std::abs(next.referenceLuminance - previous.referenceLuminance)
+                / previous.referenceLuminance
+        >= 0.02f)
+        return true;
+    return std::abs(next.maxLuminance - previous.maxLuminance) / previous.maxLuminance >= 0.02f;
+}
+
 bool HdrOutputState::update(bool visibleHdr)
 {
     const bool old = m_active;
@@ -220,11 +246,11 @@ core::ColorDescription advertisedHdrOutputDescription(const HdrOutputCapabilitie
     case HdrPixelFormat::Sdr:
         return sdrDescription;
     }
-    const float maxLum = panelMaxLuminance(capabilities);
+    const float panelPeak = panelMaxLuminance(capabilities);
     const bool hasBacklightSdr =
             std::isfinite(capabilities.currentSdrLuminance) && capabilities.currentSdrLuminance > 0.0f;
     description.referenceLuminance = hasBacklightSdr
-            ? std::clamp(capabilities.currentSdrLuminance, 1.0f, maxLum)
+            ? std::clamp(capabilities.currentSdrLuminance, 1.0f, panelPeak)
             : (capabilities.pqReferenceLuminance > 0
                        ? static_cast<float>(capabilities.pqReferenceLuminance)
                        : 203.0f);
@@ -232,9 +258,15 @@ core::ColorDescription advertisedHdrOutputDescription(const HdrOutputCapabilitie
     // EDID min-luminance codes (e.g. 1.98 cd/m²) do not trigger washed-out
     // black-point compensation in Wayland clients.
     description.minLuminance = std::min(panelMinLuminance(capabilities), 0.2f);
-    description.maxLuminance = hasBacklightSdr
-            ? std::max(maxLum, description.referenceLuminance)
-            : std::max(maxLum, description.referenceLuminance * 2.0f);
+    float advertisedPeak = hasBacklightSdr
+            ? std::max(panelPeak, description.referenceLuminance)
+            : std::max(panelPeak, description.referenceLuminance * 2.0f);
+    if (std::isfinite(capabilities.maxHeadroom) && capabilities.maxHeadroom >= 1.0f) {
+        const float cappedPeak =
+                std::min(advertisedPeak, description.referenceLuminance * capabilities.maxHeadroom);
+        advertisedPeak = std::max(description.referenceLuminance, cappedPeak);
+    }
+    description.maxLuminance = advertisedPeak;
     description.masteringMinLuminance = description.minLuminance;
     description.masteringMaxLuminance = description.maxLuminance;
     return description;

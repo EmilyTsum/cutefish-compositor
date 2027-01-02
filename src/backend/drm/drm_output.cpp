@@ -529,7 +529,7 @@ void DrmOutput::setEdidHdrLuminance(float minLuminance, float maxLuminance, floa
     refreshBacklightLuminance(true);
 }
 
-void DrmOutput::stopEdrSysfsMonitoring()
+void DrmOutput::stopEdrHeadroomMonitoring()
 {
     if (m_edrHeadroomWatch) {
         if (auto *loop = core::mainLoop())
@@ -540,6 +540,25 @@ void DrmOutput::stopEdrSysfsMonitoring()
         ::close(m_edrHeadroomFd);
         m_edrHeadroomFd = -1;
     }
+}
+
+void DrmOutput::stopEdrMaxHeadroomMonitoring()
+{
+    if (m_edrMaxHeadroomWatch) {
+        if (auto *loop = core::mainLoop())
+            loop->unwatch(m_edrMaxHeadroomWatch);
+        m_edrMaxHeadroomWatch = 0;
+    }
+    if (m_edrMaxHeadroomFd >= 0) {
+        ::close(m_edrMaxHeadroomFd);
+        m_edrMaxHeadroomFd = -1;
+    }
+}
+
+void DrmOutput::stopEdrSysfsMonitoring()
+{
+    stopEdrHeadroomMonitoring();
+    stopEdrMaxHeadroomMonitoring();
 }
 
 void DrmOutput::initEdrSysfsMonitoring()
@@ -572,6 +591,27 @@ void DrmOutput::initEdrSysfsMonitoring()
                                             });
                     }
                     CF_INFO(cfDrm) << "Watching EDR headroom sysfs" << candidate.string()
+                                   << "for" << publicName();
+                }
+            }
+        }
+
+        const auto maxCandidate = connectorDir / "fp16_max_headroom_milli";
+        if (std::filesystem::exists(maxCandidate, ec)) {
+            const int fd = ::open(maxCandidate.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0) {
+                m_edrMaxHeadroomFd = fd;
+                m_edrMaxHeadroomMilli = 0;
+                onEdrMaxHeadroomEvent(0, /*initial=*/true);
+                if (m_edrMaxHeadroomFd >= 0) {
+                    if (auto *loop = core::mainLoop()) {
+                        m_edrMaxHeadroomWatch =
+                                loop->watch(m_edrMaxHeadroomFd, EPOLLPRI | EPOLLERR,
+                                            [this](uint32_t events) {
+                                                onEdrMaxHeadroomEvent(events);
+                                            });
+                    }
+                    CF_INFO(cfDrm) << "Watching EDR max headroom sysfs" << maxCandidate.string()
                                    << "for" << publicName();
                 }
             }
@@ -624,17 +664,17 @@ void DrmOutput::onEdrHeadroomEvent(uint32_t events)
     if (m_edrHeadroomFd < 0)
         return;
     if ((events & EPOLLHUP) != 0) {
-        stopEdrSysfsMonitoring();
+        stopEdrHeadroomMonitoring();
         return;
     }
     if (::lseek(m_edrHeadroomFd, 0, SEEK_SET) < 0) {
-        stopEdrSysfsMonitoring();
+        stopEdrHeadroomMonitoring();
         return;
     }
     char buf[64] = {};
     const ssize_t n = ::read(m_edrHeadroomFd, buf, sizeof(buf) - 1);
     if (n <= 0) {
-        stopEdrSysfsMonitoring();
+        stopEdrHeadroomMonitoring();
         return;
     }
     buf[n] = '\0';
@@ -651,6 +691,59 @@ void DrmOutput::onEdrHeadroomEvent(uint32_t events)
         }
     }
     refreshBacklightLuminance(false);
+}
+
+void DrmOutput::onEdrMaxHeadroomEvent(uint32_t events, bool initial)
+{
+    if (m_edrMaxHeadroomFd < 0)
+        return;
+    const auto resetCapToUncapped = [&] {
+        const bool hadCap = m_hdrCapabilities.maxHeadroom > 0.0f || m_edrMaxHeadroomMilli != 0;
+        m_edrMaxHeadroomMilli = 0;
+        m_hdrCapabilities.maxHeadroom = 0.0f;
+        if (hadCap && !initial) {
+            m_lastAdvertisedColor = advertisedColorDescription(m_sdrOutputDescription);
+            hdrActiveChanged();
+        }
+    };
+    if ((events & EPOLLHUP) != 0) {
+        stopEdrMaxHeadroomMonitoring();
+        resetCapToUncapped();
+        return;
+    }
+    if (::lseek(m_edrMaxHeadroomFd, 0, SEEK_SET) < 0) {
+        stopEdrMaxHeadroomMonitoring();
+        resetCapToUncapped();
+        return;
+    }
+    char buf[64] = {};
+    const ssize_t n = ::read(m_edrMaxHeadroomFd, buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        stopEdrMaxHeadroomMonitoring();
+        resetCapToUncapped();
+        return;
+    }
+    buf[n] = '\0';
+    char *end = nullptr;
+    const long milli = std::strtol(buf, &end, 10);
+    if (end == buf)
+        return;
+    if (milli == 0) {
+        resetCapToUncapped();
+        return;
+    }
+    if (milli < 1000)
+        return;
+    if (milli != m_edrMaxHeadroomMilli) {
+        m_edrMaxHeadroomMilli = milli;
+        m_hdrCapabilities.maxHeadroom = static_cast<float>(milli) / 1000.0f;
+        if (!initial) {
+            // Policy cap changes bypass the 2% backlight debounce so clients
+            // immediately receive the updated headroom ceiling.
+            m_lastAdvertisedColor = advertisedColorDescription(m_sdrOutputDescription);
+            hdrActiveChanged();
+        }
+    }
 }
 
 void DrmOutput::refreshBacklightLuminance(bool force)
@@ -675,14 +768,14 @@ void DrmOutput::refreshBacklightLuminance(bool force)
     const float fraction = std::clamp(static_cast<float>(brightness) / static_cast<float>(maxBrightness),
                                       0.0f, 1.0f);
     const float currentSdrNits = std::clamp(panelMax * fraction, 1.0f, panelMax);
-    const float nextRatio = panelMax / currentSdrNits;
     m_hdrCapabilities.currentSdrLuminance = currentSdrNits;
-    if (m_lastAdvertisedHeadroomRatio <= 0.0f) {
-        m_lastAdvertisedHeadroomRatio = nextRatio;
+    const auto nextAdvertised = advertisedColorDescription(m_sdrOutputDescription);
+    if (!m_lastAdvertisedColor) {
+        m_lastAdvertisedColor = nextAdvertised;
         return;
     }
-    if (shouldUpdateAdvertisedHeadroom(m_lastAdvertisedHeadroomRatio, nextRatio)) {
-        m_lastAdvertisedHeadroomRatio = nextRatio;
+    if (shouldUpdateAdvertisedColor(*m_lastAdvertisedColor, nextAdvertised)) {
+        m_lastAdvertisedColor = nextAdvertised;
         hdrActiveChanged();
     }
 }
