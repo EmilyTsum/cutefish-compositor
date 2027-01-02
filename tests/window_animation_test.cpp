@@ -2227,4 +2227,12 @@ TEST(WindowAnimation, CachedSnapshotInvalidatesWhenOutputColorDescriptionChanges
     renderer.setOutputContext({"out", screen, screen.size(), 1, 0, 3, {}, hdr});
     scene.render(renderer);
     EXPECT_EQ(countKind(renderer, "fill"), 1);
+
+    // SDR-only window snapshot does not churn when only HDR maxLuminance ramps.
+    auto hdrRamped = hdr;
+    hdrRamped.maxLuminance = 450.0f;
+    renderer.calls.clear();
+    renderer.setOutputContext({"out", screen, screen.size(), 1, 0, 4, {}, hdrRamped});
+    scene.render(renderer);
+    EXPECT_EQ(countKind(renderer, "fill"), 0);
 }

@@ -15,6 +15,7 @@
 #include "ui/bitmap_painter.h"
 #include "ui/path.h"
 #include "ui/theme.h"
+#include "scene/surface_node.h"
 #include "scene/wallpaper_node.h"
 #include "scene/window_animation.h"
 #include "toolkit/close_button_style.h"
@@ -205,6 +206,21 @@ void fillRounded(render::Renderer &renderer, const base::RectF &rect, double rad
     renderer.pushRoundedClip(render::RoundedShape {rect, radius});
     renderer.fillRectF(rect, color);
     renderer.popRoundedClip();
+}
+
+bool subtreeHasHdrSurface(const Node *node)
+{
+    if (!node)
+        return false;
+    if (const auto *surface = dynamic_cast<const SurfaceNode *>(node)) {
+        if (surface->alpha() > 0.0f && surface->colorDescription().isHdr())
+            return true;
+    }
+    for (const Node *child : node->children()) {
+        if (subtreeHasHdrSurface(child))
+            return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -1039,10 +1055,21 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
     const uint64_t signature = previewSignature(bar, bar.desks[desk].id);
     const bool sameSize = std::abs(preview.bounds.width() - bounds.width()) < 1e-6
             && std::abs(preview.bounds.height() - bounds.height()) < 1e-6;
+    const auto deskContent = std::find_if(m_desks.begin(), m_desks.end(),
+                                          [&](const DeskContent &entry) {
+                                              return entry.id == bar.desks[desk].id;
+                                          });
+    const bool deskHasHdr = deskContent != m_desks.end()
+            && std::any_of(deskContent->windows.begin(), deskContent->windows.end(),
+                           [](const WindowAnimation *window) {
+                               return subtreeHasHdrSurface(window);
+                           });
     const auto &outputColor = renderer.outputContext().colorDescription;
+    const bool colorCurrent = deskHasHdr
+            ? preview.colorDescription.effectivelyEquals(outputColor)
+            : preview.colorDescription.sameBaseEncoding(outputColor);
     if (preview.texture && !preview.stale && preview.signature == signature && sameSize
-        && preview.scale == renderer.rasterScale()
-        && preview.colorDescription.effectivelyEquals(outputColor))
+        && preview.scale == renderer.rasterScale() && colorCurrent)
         return;
     const base::RectF output(bar.output);
     const base::Rect target = bounds.toEnclosingRect();

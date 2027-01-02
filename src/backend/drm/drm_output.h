@@ -349,7 +349,7 @@ private:
     // this output.
     void initEdrSysfsMonitoring();
     void stopEdrSysfsMonitoring();
-    void onEdrHeadroomEvent();
+    void onEdrHeadroomEvent(uint32_t events = 0);
     void refreshBacklightLuminance(bool force);
     void retireEvent(std::unique_ptr<FlipEvent> event);
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0);
@@ -399,7 +399,8 @@ private:
     core::ColorDescription m_sdrOutputDescription = core::ColorDescription::srgb();
     uint32_t m_hdrMetadataBlob = 0;
     int m_edrHeadroomFd = -1;
-    uint64_t m_edrHeadroomWatch = 0;
+    int m_edrHeadroomWatch = 0;
+    long m_edrHeadroomMilli = 0;
     std::string m_backlightBrightnessPath;
     std::string m_backlightMaxPath;
     std::chrono::steady_clock::time_point m_lastBacklightRead {};

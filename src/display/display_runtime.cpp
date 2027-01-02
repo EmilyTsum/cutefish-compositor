@@ -123,12 +123,17 @@ bool DisplayRuntime::visibleHdrContent(const scene::Node *node, const base::Rect
     }
     if (const auto *deskBar = dynamic_cast<const scene::OverviewDeskBarNode *>(node);
         deskBar && deskBar->isActive()) {
-        const auto &bars = deskBar->bars();
-        const bool coversViewport = std::any_of(bars.begin(), bars.end(), [&](const auto &bar) {
-            return bar.output.intersects(viewport);
-        });
-        if (coversViewport) {
+        std::set<uintptr_t> displayedDesks;
+        for (const auto &bar : deskBar->bars()) {
+            if (!bar.output.intersects(viewport))
+                continue;
+            for (const auto &desk : bar.desks)
+                displayedDesks.insert(desk.id);
+        }
+        if (!displayedDesks.empty()) {
             for (const auto &desk : deskBar->desks()) {
+                if (!displayedDesks.contains(desk.id))
+                    continue;
                 for (const scene::WindowAnimation *window : desk.windows) {
                     if (subtreeHasHdrSurface(window, true))
                         return true;

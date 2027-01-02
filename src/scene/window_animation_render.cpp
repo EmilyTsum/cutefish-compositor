@@ -65,6 +65,19 @@ base::Rect outputViewport(const render::Renderer &renderer, const Node &node)
     return viewport.isEmpty() ? sceneRoot(node).geometry() : viewport;
 }
 
+bool subtreeHasHdrSurface(const Node &node)
+{
+    if (const auto *surface = dynamic_cast<const SurfaceNode *>(&node)) {
+        if (surface->alpha() > 0.0f && surface->colorDescription().isHdr())
+            return true;
+    }
+    for (const Node *child : node.children()) {
+        if (subtreeHasHdrSurface(*child))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 base::Rect WindowAnimation::absolutePaintBounds() const
@@ -108,9 +121,15 @@ bool WindowAnimation::textureReusable(const base::Rect &coverage, const base::Re
     if (!m_textureReusable || !m_texture || (animating() && !keepsSnapshotWhileAnimating())
         || coverage.size() != m_coverage.size()
         || scale != m_textureScale || viewport != m_textureViewport
-        || sceneRoot(*this).revision() != m_textureRootRevision || hasPromotedSurface(*this)
-        || (outputColor && !m_textureColorDescription.effectivelyEquals(*outputColor)))
+        || sceneRoot(*this).revision() != m_textureRootRevision || hasPromotedSurface(*this))
         return false;
+    if (outputColor) {
+        const bool sameColor = hasHdrSurface()
+                ? m_textureColorDescription.effectivelyEquals(*outputColor)
+                : m_textureColorDescription.sameBaseEncoding(*outputColor);
+        if (!sameColor)
+            return false;
+    }
     // Only whole device pixel moves keep the texture: it is rasterized at the origin's phase.
     const base::PointF moved = base::PointF(coverage.topLeft() - m_coverage.topLeft()) * scale;
     return base::fuzzyIsNull(moved.x() - std::round(moved.x()))
@@ -182,9 +201,14 @@ bool WindowAnimation::renderSiblingsBelow(render::Renderer &renderer, size_t beg
     BelowTexture &below = m_belowTextures[renderer.outputContext().outputId];
     below.damage.setChildRange(begin, end);
     const auto &outputColor = renderer.outputContext().colorDescription;
+    bool belowHasHdr = false;
+    for (size_t i = begin; i < end && !belowHasHdr; ++i)
+        belowHasHdr = subtreeHasHdrSurface(*siblings[i]);
+    const bool sameBelowColor = belowHasHdr
+            ? below.colorDescription.effectivelyEquals(outputColor)
+            : below.colorDescription.sameBaseEncoding(outputColor);
     const bool reusable = below.texture && below.scale == scale && below.viewport == viewport
-            && below.rootRevision == sceneRoot(*this).revision()
-            && below.colorDescription.effectivelyEquals(outputColor);
+            && below.rootRevision == sceneRoot(*this).revision() && sameBelowColor;
     if (reusable && m_type == Type::Open && !m_closing) {
         if (!below.damage.hasDamage(*parent(), viewport, scale)) {
             for (size_t i = begin; i < end; ++i)
@@ -291,6 +315,11 @@ void WindowAnimation::swapStashedTexture(bool blurSuppressed) const
     std::swap(m_textureBounds, stash.bounds);
     if (!stash.texture)
         m_stashedTexture.reset();
+}
+
+bool WindowAnimation::hasHdrSurface() const
+{
+    return subtreeHasHdrSurface(*this);
 }
 
 bool WindowAnimation::hasBackgroundBlurs() const

@@ -1410,6 +1410,10 @@ TEST(DisplayRuntimeHdrVisibility, DetectsHdrSurfaceInsideOverviewAndDeskBar)
     scene::OverviewDeskBarNode::Bar bar;
     bar.output = viewport;
     bar.bounds = base::RectF(0, 0, 1920, 120);
+    scene::OverviewDeskBarNode::Desk deskEntry;
+    deskEntry.id = 1;
+    deskEntry.bounds = base::RectF(100, 20, 160, 90);
+    bar.desks = {deskEntry};
     deskBar->setBars({bar});
     deskBar->setContent({}, {{1, {window}}});
 
@@ -1419,6 +1423,17 @@ TEST(DisplayRuntimeHdrVisibility, DetectsHdrSurfaceInsideOverviewAndDeskBar)
     // Overview active: DeskBar thumbnail shows the inactive Space's HDR window.
     overview->jumpTo(1);
     EXPECT_TRUE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+
+    // Multi-output isolation: an HDR desk shown only on another output's bar
+    // must not trigger HDR on this viewport.
+    scene::OverviewDeskBarNode::Bar otherBar;
+    otherBar.output = base::Rect(1920, 0, 1920, 1080);
+    otherBar.bounds = base::RectF(1920, 0, 1920, 120);
+    otherBar.desks = {deskEntry};
+    bar.desks.clear();
+    deskBar->setBars({bar, otherBar});
+    EXPECT_FALSE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+    EXPECT_TRUE(display::DisplayRuntime::visibleHdrContent(scene.root(), otherBar.output));
 
     // Even without DeskBar content, an HDR item in OverviewNode keeps HDR active.
     deskBar->setContent({}, {});
