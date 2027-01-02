@@ -828,8 +828,8 @@ void Xwm::holdContent(X11Window &w)
     if (!w.window || !w.awaitedSize)
         return;
     auto *animation = dynamic_cast<scene::WindowAnimation *>(w.window->node());
-    if (!animation || !animation->isRunning()
-        || !scene::WindowAnimation::isCrossFade(animation->type()))
+    if (!animation || (!animation->externallyDriven() && (!animation->isRunning()
+        || !scene::WindowAnimation::isCrossFade(animation->type()))))
         return;
     animation->setBoundsContentReady(false);
     // A client that never paints at the size must not stop the transition.
@@ -1639,6 +1639,8 @@ void Xwm::present(X11Window &w)
             && (!w.transient || w.utility);
     init.positionManaged = usePositionHint;
     init.modal = w.modal;
+    init.initialFullscreen = w.fullscreen;
+    init.initialMaximized = w.maximized && w.fullscreen;
     init.closeCallback = [this, id = w.id] {
         auto it = m_windows.find(id);
         if (it == m_windows.end())
@@ -1679,10 +1681,8 @@ void Xwm::present(X11Window &w)
     w.window->setOpacity(w.opacity);
     w.window->setMinimumSize(hintFromX(w, w.minimum));
     w.window->setMaximumSize(w.maximum.isEmpty() ? base::Size() : hintFromX(w, w.maximum));
-    if (w.maximized)
+    if (w.maximized && !w.fullscreen)
         w.window->maximize();
-    if (w.fullscreen)
-        w.window->setFullscreen(true);
     if (w.initiallyMinimized)
         w.window->minimize();
     else

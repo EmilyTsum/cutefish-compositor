@@ -1996,3 +1996,32 @@ TEST(WindowAnimation, ALaunchpadKeepsWhatLiesUnderItWhileItAnimates)
     scene.render(renderer);
     EXPECT_EQ(fills(), 2);
 }
+
+TEST(WindowAnimation, ExternalTransitionHoldsThePresentedTextureUntilDriven)
+{
+    SnapshotRenderer renderer;
+    Animation layer;
+    layer.setGeometry({100, 100, 400, 300});
+    layer.finish();
+    layer.setOpacity(.75f);
+    ASSERT_TRUE(layer.beginExternalTransition(renderer));
+    layer.setBoundsContentReady(false);
+    EXPECT_TRUE(layer.isWaitingForBoundsContent());
+    layer.setGeometry({0, 0, 1000, 800});
+    renderer.calls.clear();
+    layer.render(renderer);
+    EXPECT_TRUE(renderer.calls.empty());
+    layer.renderExternalTransition(renderer, 0);
+    ASSERT_FALSE(renderer.calls.empty());
+    EXPECT_FLOAT_EQ(.75f, renderer.calls.back().alpha);
+    const double width = renderer.lastTarget.width();
+    layer.setBoundsContentReady(true);
+    renderer.calls.clear();
+    layer.renderExternalTransition(renderer, .5);
+    EXPECT_GT(renderer.lastTarget.width(), width);
+    EXPECT_FALSE(layer.isRunning());
+    EXPECT_TRUE(layer.externallyDriven());
+    layer.finish();
+    EXPECT_FALSE(layer.externallyDriven());
+    EXPECT_FALSE(layer.isWaitingForBoundsContent());
+}

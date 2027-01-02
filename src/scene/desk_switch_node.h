@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <utility>
 
 #include <string>
 
@@ -33,6 +34,7 @@ public:
         Quick,
         Continuous,
         Glide,
+        Fullscreen,
     };
 
     // Keyed by OutputRenderContext::outputId.
@@ -57,6 +59,11 @@ public:
     static constexpr int kHitTheWallDurationMs = 150;
 
     explicit DeskSwitchNode(std::function<int64_t()> clock = {});
+
+    // A node may be installed in the global overlay stack while belonging to
+    // one logical output. Unrelated render contexts must be a complete no-op.
+    void setOutputId(std::string outputId) { m_outputId = std::move(outputId); }
+    const std::string &outputId() const { return m_outputId; }
 
     // Phase (1): `frames` are taken before the ending desk is activated.
     void start(Type type, int desks, int startingDesk, int endingDesk, Frames frames, int width);
@@ -102,7 +109,11 @@ public:
     }
     void setFinishedCallback(std::function<void()> callback) { m_finished = std::move(callback); }
 
-    void paintCoveredContent(render::Renderer &renderer) const;
+    void paintCoveredContent(render::Renderer &renderer,
+                             const std::set<const Node *> &excluded = {}) const;
+    void setForeground(std::set<const Node *> excluded,
+                       std::function<bool()> ready,
+                       std::function<void(render::Renderer &, double)> draw);
 
     void render(render::Renderer &renderer) const override;
     Content content() const override { return isActive() ? Content::Opaque : Content::None; }
@@ -166,6 +177,12 @@ private:
     std::optional<bool> m_hitTheWall;
     std::function<void()> m_endingScreenshotTaken;
     std::function<void()> m_finished;
+    std::string m_outputId;
+    std::set<const Node *> m_excluded;
+    mutable std::function<bool()> m_ready;
+    std::function<void(render::Renderer &, double)> m_foreground;
+    mutable double m_waitStart = -1;
+    mutable bool m_failedCapture = false;
 };
 
 } // namespace cutefish::scene

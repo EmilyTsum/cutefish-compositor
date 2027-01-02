@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -115,7 +116,8 @@ public:
                              std::vector<scene::Node *> layers);
     // Keyed by output name.
     std::map<std::string, std::unique_ptr<render::Texture>>
-    captureOutputs(const std::function<void(render::Renderer &)> &paint);
+    captureOutputs(const std::function<void(render::Renderer &)> &paint,
+                   const std::optional<DisplayId> &logicalOutput = std::nullopt);
 
     // Called before the first layout is published: each output's starting frame
     // stays in `cover` until `ready` holds, then fades out.

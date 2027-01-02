@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -91,6 +92,11 @@ struct WindowInit {
     // Cascades from the application's most recent window instead of centering.
     bool positionManaged = false;
     bool modal = false;
+    // Applied while the window is still being added, so an initial fullscreen
+    // surface never spends a frame on a user Space.
+    bool initialFullscreen = false;
+    bool initialMaximized = false;
+    std::string initialOutputName;
     // Empty means outputForNewWindow().
     base::Rect output;
     std::function<void()> closeCallback;
@@ -282,6 +288,9 @@ public:
 
     base::Rect outputBounds() const;
     base::Rect outputBoundsFor(const Window *window) const;
+    display::DisplayId outputIdFor(const Window *window) const;
+    display::DisplayId outputIdAt(const base::PointF &location) const;
+    display::DisplayId primaryOutputId() const;
     base::Rect fullscreenBoundsFor(const base::Rect &output) const;
     int notchTopFor(const base::Rect &output) const;
     void setMenuBarPolicy(MenuBarPolicy policy);
@@ -293,6 +302,8 @@ public:
     void setWindowOutput(Window *window, const std::string &waylandName);
     void clearWindowOutput(Window *window);
     void setOutputBounds(const base::Rect &bounds);
+    bool followingDisplays() const { return m_followingDisplays; }
+    bool addingWindow(const Window *window) const { return m_addingWindow == window; }
     void setDisplayManager(display::DisplayManager *manager);
 
     display::DisplayManager *displayManager() const { return m_displayManager; }
@@ -425,6 +436,9 @@ private:
     WindowModalityController m_modality;
     display::DisplayManager *m_displayManager = nullptr;
     base::Subscription m_displaysChanged;
+    bool m_followingDisplays = false;
+    Window *m_addingWindow = nullptr;
+    std::optional<uint64_t> m_followedRevision;
     std::vector<display::LogicalDisplay> m_previousDisplays;
     base::Rect m_outputBounds;
     base::Rect m_workArea;

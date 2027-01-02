@@ -8,6 +8,7 @@
 
 #include "scene/window_animation.h"
 #include "wm/activation.h"
+#include "wm/desks/desks_controller.h"
 #include "wm/effect_preferences.h"
 #include "wm/placement.h"
 #include "wm/window.h"
@@ -167,6 +168,16 @@ void WindowState::enterState(WindowStateType next)
 
     const WindowStateType previous = m_type;
     const base::Rect previousBounds = m_window->bounds();
+    const bool fullscreenTransition = (next == WindowStateType::Fullscreen
+                                       || previous == WindowStateType::Fullscreen)
+            && !m_window->isPopup() && !m_window->transientParent();
+
+    if (fullscreenTransition) {
+        const bool animate = !m_window->manager()->addingWindow(m_window)
+                && next != WindowStateType::Minimized && previous != WindowStateType::Minimized;
+        m_window->manager()->desks()->prepareFullscreenTransition(
+                m_window, next == WindowStateType::Fullscreen, animate);
+    }
 
     if (previous == WindowStateType::Normal)
         saveCurrentBoundsForRestore();
@@ -233,7 +244,7 @@ void WindowState::enterState(WindowStateType next)
             requestMinimizedSnapshot(animation);
         } else if (previous == WindowStateType::Minimized) {
             animation->start(Type::Restore, target, m_window->bounds());
-        } else if (previousBounds != m_window->bounds()) {
+        } else if (!fullscreenTransition && previousBounds != m_window->bounds()) {
             animation->start(Type::Bounds, previousBounds, m_window->bounds());
         }
         if (dock)
@@ -255,6 +266,10 @@ void WindowState::enterState(WindowStateType next)
         if (m_window->hasObserver(observer))
             observer->onWindowStateTypeChanged(m_window, previous);
     }
+
+    if (fullscreenTransition)
+        m_window->manager()->desks()->commitFullscreenTransition(
+                m_window, next == WindowStateType::Fullscreen);
 }
 
 void WindowState::updateMinimizeTarget()

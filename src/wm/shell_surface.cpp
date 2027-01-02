@@ -649,6 +649,8 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
 {
     if (window != m_window)
         return;
+    if (oldType == WindowStateType::Fullscreen && !window->state()->isMinimized())
+        m_fullscreenOutputName.clear();
     CF_DEBUG(cfCompositor) << "xdg toplevel state:" << m_applicationId << toString(oldType) << "->"
                          << toString(window->stateType()) << window->bounds();
     if (window->isDragged() && window->state()->isNormal())
@@ -806,10 +808,10 @@ void ShellSurface::mapToplevel()
     init.transientParent = m_transientParentShell ? m_transientParentShell->window() : nullptr;
     init.positionManaged = isPositionManaged();
     init.modal = m_modal;
+    init.initialFullscreen = m_initialStateType == WindowStateType::Fullscreen;
+    init.initialOutputName = m_fullscreenOutputName;
     init.output = isPositionManaged() ? m_initialOutput : base::Rect();
     m_window = m_manager->createWindow(m_surface, init);
-    if (!m_fullscreenOutputName.empty())
-        m_manager->setWindowOutput(m_window, m_fullscreenOutputName);
     const std::shared_ptr<ShellSurface *> self = m_self;
     m_window->setCloseCallback([self] {
         if (*self)
@@ -832,7 +834,7 @@ void ShellSurface::mapToplevel()
         m_window->maximize();
         break;
     case WindowStateType::Fullscreen:
-        m_window->setFullscreen(true);
+        // createWindow applied this before publishing windowAdded.
         break;
     case WindowStateType::Minimized:
         m_window->minimize();

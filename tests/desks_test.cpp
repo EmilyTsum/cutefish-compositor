@@ -26,10 +26,12 @@
 #include "scene/slide_out_node.h"
 #include "scene/window_animation.h"
 #include "shm_test_util.h"
+#include "temporary_directory.h"
 #include "wm/activation.h"
 #include "wm/desks/desk.h"
 #include "wm/desks/desk_animation.h"
 #include "wm/desks/desk_preferences.h"
+#include "wm/shell_surface.h"
 #include "wm/desks/desks_controller.h"
 #include "wm/gestures/wm_gesture_handler.h"
 #include "wm/mru_window_tracker.h"
@@ -486,9 +488,8 @@ TEST_F(DesksTest, DeskNamesAreTheUsersOrEmpty)
 
 TEST_F(DesksTest, PreferencesKeepTheDesksAcrossSessions)
 {
-    char directory[] = "/tmp/desks_test-XXXXXX";
-    ASSERT_NE(nullptr, mkdtemp(directory));
-    const std::string file = std::string(directory) + "/compositor.conf";
+    test::TemporaryDirectory directory;
+    const auto file = directory.filePath("compositor.conf");
     {
         DeskPreferences preferences(desks, file);
         addDesks(2);
@@ -505,7 +506,6 @@ TEST_F(DesksTest, PreferencesKeepTheDesksAcrossSessions)
         if (restored.desks()->desks().size() == 3)
             EXPECT_EQ("Music", restored.desks()->deskAt(2)->name());
     }
-    std::filesystem::remove_all(directory);
 }
 
 TEST_F(DeskAnimationTest, ASwitchActivatesTheDeskBehindTheStartingFrame)
@@ -1237,4 +1237,165 @@ TEST_F(DeskAnimationTest, RandomRunsKeepEveryInvariant)
         scene.root()->collectRetired();
     }
     input.setGestureFilter(nullptr);
+}
+
+TEST_F(DesksTest, FullscreenSpaceFollowsItsOwnerOutsideTheUserQuota)
+{
+    addDesks(7);
+    Desk *origin = desk(0);
+    Desk *second = desk(1);
+    Window *owner = makeWindow();
+    Window *dialog = makeWindow("dialog", owner);
+    owner->setFullscreen(true);
+    Desk *space = desks->activeDesk();
+    ASSERT_TRUE(space->isFullscreen());
+    EXPECT_EQ(owner->id(), space->ownerWindowId());
+    EXPECT_EQ(origin->id(), space->originDeskId());
+    EXPECT_EQ(0, space->originIndex());
+    EXPECT_EQ(space, desk(1));
+    EXPECT_EQ(second, desks->userDeskAt(1));
+    EXPECT_EQ(space, desks->deskOf(dialog));
+    EXPECT_FALSE(desks->canCreateDesks());
+    EXPECT_FALSE(desks->moveWindowFromActiveDeskTo(owner, second));
+    desks->sendToDeskAtIndex(dialog, 0);
+    EXPECT_EQ(space, desks->deskOf(owner));
+    desks->removeDesk(space, DesksCreationRemovalSource::Keyboard);
+    ASSERT_EQ(9u, desks->desks().size());
+
+    Window *another = manager.createWindow(makeSurface({200, 100}), {});
+    EXPECT_EQ(origin, desks->deskOf(another));
+    EXPECT_TRUE(another->isDeskHidden());
+    desks->activateDesk(second, DesksSwitchSource::ApiSwitch);
+    EXPECT_TRUE(owner->isDeskHidden());
+    owner->setFullscreen(false);
+    EXPECT_EQ(second, desks->activeDesk());
+    EXPECT_EQ(origin, desks->deskOf(dialog));
+    EXPECT_TRUE(dialog->isDeskHidden());
+    EXPECT_EQ(8u, desks->desks().size());
+}
+
+TEST_F(DesksTest, FullscreenTemporarilySuspendsAllDesksAndRestoresHistory)
+{
+    Window *window = makeWindow();
+    const auto bounds = window->bounds();
+    desks->setVisibleOnAllDesks(window, true);
+    window->maximize();
+    window->setFullscreen(true);
+    EXPECT_FALSE(desks->isVisibleOnAllDesks(window));
+    ASSERT_TRUE(desks->activeDesk()->isFullscreen());
+    const auto id = desks->activeDesk()->id();
+    window->minimize();
+    EXPECT_EQ(nullptr, desks->deskById(id));
+    EXPECT_TRUE(desks->isVisibleOnAllDesks(window));
+    window->restore();
+    ASSERT_TRUE(window->state()->isFullscreen());
+    EXPECT_TRUE(desks->activeDesk()->isFullscreen());
+    EXPECT_FALSE(desks->isVisibleOnAllDesks(window));
+    window->setFullscreen(false);
+    EXPECT_TRUE(window->state()->isMaximized());
+    EXPECT_TRUE(desks->isVisibleOnAllDesks(window));
+    window->restore();
+    EXPECT_EQ(bounds, window->bounds());
+}
+
+TEST_F(DesksTest, ClosingFullscreenRehomesChildrenAfterTheOriginWasRemoved)
+{
+    addDesks(2);
+    Desk *origin = desk(0);
+    Desk *survivor = desk(1);
+    Window *window = makeWindow();
+    Window *child = makeWindow("dialog", window);
+    window->setFullscreen(true);
+    desks->removeDesk(origin, DesksCreationRemovalSource::Api);
+    manager.destroyWindow(window);
+    ASSERT_EQ(2u, desks->desks().size());
+    EXPECT_EQ(survivor, desks->activeDesk());
+    EXPECT_EQ(survivor, desks->deskOf(child));
+    EXPECT_TRUE(child->isVisible());
+}
+
+TEST_F(DeskAnimationTest, FullscreenUsesOneOverlayAndUnwindsOnReversalOrDestruction)
+{
+    Window *window = makeWindow();
+    auto *layer = dynamic_cast<scene::WindowAnimation *>(window->node());
+    ASSERT_NE(nullptr, layer);
+    window->setFullscreen(true);
+    ASSERT_TRUE(node->isActive());
+    EXPECT_TRUE(layer->externallyDriven());
+    EXPECT_FALSE(layer->isRunning());
+    paint();
+    now += 100;
+    paint();
+    window->setFullscreen(false);
+    ASSERT_TRUE(node->isActive());
+    EXPECT_EQ(1u, desks->desks().size());
+    finish();
+    EXPECT_FALSE(node->isActive());
+    EXPECT_FALSE(layer->externallyDriven());
+    window->setFullscreen(true);
+    ASSERT_TRUE(node->isActive());
+    manager.destroyWindow(window);
+    flush();
+    EXPECT_FALSE(node->isActive());
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(1u, desks->desks().size());
+}
+
+TEST_F(DeskAnimationTest, InitialFullscreenAndFailedCaptureNeverLeaveAnOverlay)
+{
+    auto watch = manager.windowAdded.connect([&](Window *window) {
+        EXPECT_TRUE(window->state()->isFullscreen());
+        EXPECT_TRUE(desks->deskOf(window)->isFullscreen());
+        EXPECT_TRUE(desks->deskOf(window)->isActive());
+        EXPECT_FALSE(node->isActive());
+    });
+    Window *window = manager.createWindow(makeSurface({300, 200}), {.initialFullscreen = true});
+    auto *layer = dynamic_cast<scene::WindowAnimation *>(window->node());
+    ASSERT_NE(nullptr, layer);
+    layer->render(renderer);
+    EXPECT_FALSE(layer->isRunning());
+    EXPECT_EQ(0, screenshots);
+    screenshotsFail = true;
+    window->setFullscreen(false);
+    EXPECT_FALSE(layer->externallyDriven());
+    EXPECT_FALSE(node->isActive());
+    EXPECT_EQ(1u, desks->desks().size());
+}
+
+TEST_F(DeskAnimationTest, FullscreenWaitsForTheResizedXdgCommit)
+{
+    auto surface = compositor.createSurface();
+    ShellSurface shell(&manager, surface.get());
+    uint32_t serial = 0;
+    shell.setConfigureCallback([&](const auto &) { return ++serial; });
+    shell.setToplevel();
+    surface->commit();
+    ASSERT_TRUE(shell.acknowledgeConfigure(serial));
+    const auto commit = [&](const base::Size &size) {
+        auto buffer = pool->createBuffer(size, 0, size.width() * 4, render::PixelFormat::Bgrx8888,
+                                         nullptr);
+        surface->attach(buffer, {});
+        surface->damage(base::Rect(base::Point(), size));
+        surface->commit();
+        compositor.updateTextures(renderer);
+    };
+    commit({300, 200});
+    ASSERT_NE(nullptr, shell.window());
+    shell.setFullscreen(true);
+    auto *layer = dynamic_cast<scene::WindowAnimation *>(shell.window()->node());
+    ASSERT_NE(nullptr, layer);
+    ASSERT_TRUE(layer->externallyDriven());
+    EXPECT_TRUE(layer->isWaitingForBoundsContent());
+    paint();
+    now += 350;
+    paint();
+    EXPECT_TRUE(node->isActive());
+    ASSERT_TRUE(shell.acknowledgeConfigure(serial));
+    surface->commit();
+    EXPECT_TRUE(layer->isWaitingForBoundsContent());
+    pool = testsupport::makePool(4 << 20);
+    commit(kOutput.size());
+    EXPECT_FALSE(layer->isWaitingForBoundsContent());
+    finish();
+    EXPECT_FALSE(node->isActive());
 }

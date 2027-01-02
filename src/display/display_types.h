@@ -238,6 +238,9 @@ struct AppliedConfiguration {
     std::vector<LogicalDisplay> logicalDisplays;
     std::vector<DisplayPlacement> placements;
 
+    // Temporary empty publication between reprobe and applying the new layout.
+    bool pendingLayout = false;
+
     // `logical` on `destination` in device pixels, upright as `logical` is;
     // empty while that display's mode is unknown.
     base::Size pixelSize(const LogicalDisplay &logical, const DisplayId &destination) const;

@@ -149,6 +149,8 @@ WindowAnimation::Sample WindowAnimation::sample(Type type, const base::RectF &fr
 
 WindowAnimation::Sample WindowAnimation::current() const
 {
+    if (m_externalSample)
+        return *m_externalSample;
     double length = duration(m_type, m_from, m_to, m_style);
     if (usesGenie())
         length = genieLength();
@@ -178,6 +180,7 @@ WindowAnimation::Sample WindowAnimation::current() const
 
 void WindowAnimation::finish()
 {
+    m_external = false;
     m_running = false;
     m_holding = false;
     m_firstFrame = false;
@@ -219,6 +222,7 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
         skip(type);
         return;
     }
+    m_external = false;
     const bool interrupted = m_running;
     const Sample previous = interrupted ? m_presented : Sample {from, 1, 0};
     m_from = interrupted ? previous.bounds : base::RectF(from);
@@ -393,7 +397,7 @@ bool WindowAnimation::morphsExterior() const
         return visual.mode != WindowVisualMode::PreserveClient && visual.outlinePath.isEmpty()
                 && visual.outlineShape.bounds.isEmpty() && !visual.shape.bounds.isEmpty();
     };
-    return m_running && m_type == Type::Bounds && m_oldTexture && plain(m_visual)
+    return (m_externalSample || (m_running && m_type == Type::Bounds)) && m_oldTexture && plain(m_visual)
             && plain(m_oldVisual);
 }
 
@@ -462,7 +466,7 @@ void WindowAnimation::setBoundsTarget(const base::Rect &bounds)
 
 void WindowAnimation::setBoundsContentReady(bool ready)
 {
-    if (!isCrossFade(m_type) || m_boundsContentReady == ready)
+    if ((!m_external && !isCrossFade(m_type)) || m_boundsContentReady == ready)
         return;
     m_boundsContentReady = ready;
     changed();

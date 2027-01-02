@@ -119,16 +119,28 @@ bool OverviewController::isOverviewWindow(const Window *window) const
 std::string OverviewController::deskName(int index) const
 {
     const Desk *desk = m_manager->desks()->deskAt(index);
+    if (desk && desk->isFullscreen()) {
+        if (const Window *owner = m_manager->windowById(desk->ownerWindowId()))
+            return owner->title().empty() ? owner->applicationId() : owner->title();
+    }
     if (desk && !desk->name().empty())
         return desk->name();
+    int number = 1;
+    for (int i = 0; i < index; ++i) {
+        if (!m_manager->desks()->deskAt(i)->isFullscreen())
+            ++number;
+    }
     // TRANSLATORS: the name of a desk that has none of its own, such as "Desktop 2".
-    return format(tr("Desktop {number}"), {{"number", std::to_string(index + 1)}});
+    return format(tr("Desktop {number}"), {{"number", std::to_string(number)}});
 }
 
-bool OverviewController::canCloseDesks() const
+bool OverviewController::canCloseDesk(const Desk *desk) const
 {
-    DesksController *desks = m_manager->desks();
-    return desks->desks().size() > 1 && desks->canRemoveDesks();
+    if (desk->isFullscreen())
+        return true;
+    const auto *state = m_manager->desks()->desksForOutput(desk->outputId());
+    return state && std::count_if(state->desks.begin(), state->desks.end(),
+                                  [](const auto &item) { return !item->isFullscreen(); }) > 1;
 }
 
 double OverviewController::shownProgress(double timeMs) const
@@ -161,11 +173,13 @@ void OverviewController::advance(double timeMs)
 void OverviewController::buildBars()
 {
     DesksController *desks = m_manager->desks();
-    const int count = int(desks->desks().size());
-    const bool canAdd = desks->canCreateDesks();
+    const auto selected = desks->currentOutput();
     m_bars.clear();
     m_barDesks.clear();
     for (const auto &output : m_manager->outputAreas()) {
+        desks->setCurrentOutput(m_manager->outputIdAt(centerPixel(output.bounds)));
+        const int count = int(desks->desks().size());
+        const bool canAdd = desks->canCreateDesks();
         const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
         const int top = output.bounds.top();
         const double margin = output.notchTop > 0
@@ -196,7 +210,7 @@ void OverviewController::buildBars()
             desk.bounds = base::RectF(x, y, width, height);
             desk.name = deskName(index);
             desk.active = desks->deskAt(index) == desks->chosenDesk();
-            desk.id = uintptr_t(desks->deskAt(index));
+            desk.id = desks->deskAt(index)->id();
             bar.desks.push_back(std::move(desk));
             barDesks.push_back(desks->deskAt(index));
             x += width + kBarSpacing;
@@ -208,6 +222,7 @@ void OverviewController::buildBars()
         m_bars.push_back(std::move(bar));
         m_barDesks.push_back(std::move(barDesks));
     }
+    desks->setCurrentOutput(selected);
     if (m_deskDrag)
         arrangeDraggedDesk();
 }
@@ -418,9 +433,11 @@ void OverviewController::updateNodes(bool animate)
 
     if (m_bar) {
         DesksController *desks = m_manager->desks();
-        std::vector<scene::OverviewDeskBarNode::DeskContent> contents(desks->desks().size());
-        for (size_t index = 0; index < contents.size(); ++index)
-            contents[index].id = uintptr_t(desks->deskAt(int(index)));
+        std::vector<scene::OverviewDeskBarNode::DeskContent> contents;
+        for (const auto &bar : m_barDesks) {
+            for (const Desk *desk : bar)
+                contents.push_back({desk->id(), {}});
+        }
         for (Window *window : windows) {
             if (window->isShellWindow() || layerFor(window) != StackingLayer::Normal
                 || window->state()->isMinimized() || window->isHidden() || !animationOf(window)
@@ -428,7 +445,7 @@ void OverviewController::updateNodes(bool animate)
                 continue;
             const Desk *desk = desks->deskOf(transientRoot(window));
             for (size_t index = 0; index < contents.size(); ++index) {
-                if (!desk || desks->deskAt(int(index)) == desk)
+                if (!desk || contents[index].id == desk->id())
                     contents[index].windows.push_back(animationOf(window));
             }
         }
@@ -450,7 +467,6 @@ void OverviewController::updateChrome()
     if (!m_bar)
         return;
     const Hit target = m_dragged >= 0 ? hitTest(m_pointer) : m_barHover;
-    const bool closable = m_dragged < 0 && canCloseDesks();
     const Hit pressedOn = m_press && m_dragged < 0 && !m_deskDrag
                     && (m_press->hit.type == Hit::Type::Desk || m_press->hit.type == Hit::Type::DeskClose
                         || m_press->hit.type == Hit::Type::NewDesk)
@@ -461,12 +477,13 @@ void OverviewController::updateChrome()
         for (size_t desk = 0; desk < bar.desks.size(); ++desk) {
             const bool on = (target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
                     && target.bar == int(index) && target.index == int(desk);
-            bar.desks[desk].highlighted = on && m_dragged >= 0;
+            const Desk *space = m_barDesks[index][desk];
+            bar.desks[desk].highlighted = on && m_dragged >= 0 && !space->isFullscreen();
             const bool stillOn = m_press && pressedOn.type == m_press->hit.type
                     && pressedOn.bar == m_press->hit.bar && pressedOn.index == m_press->hit.index
                     && pressedOn.bar == int(index) && pressedOn.index == int(desk);
             bar.desks[desk].pressed = stillOn && pressedOn.type == Hit::Type::Desk;
-            bar.desks[desk].closeShown = on && closable;
+            bar.desks[desk].closeShown = on && m_dragged < 0 && canCloseDesk(space);
             bar.desks[desk].closeHovered =
                     bar.desks[desk].closeShown && target.type == Hit::Type::DeskClose;
             bar.desks[desk].closePressed =
@@ -521,8 +538,7 @@ bool OverviewController::acceptsPresses() const
 
 void OverviewController::landDeskSwitch()
 {
-    if (DeskAnimationBase *animation = m_manager->desks()->animation())
-        animation->finishNow();
+    m_manager->desks()->finishAnimations();
     if (m_node)
         m_node->setContentHidden(false);
 }
@@ -745,11 +761,10 @@ OverviewController::Hit OverviewController::hitTest(const base::PointF &location
         if (!containsWithEdges(candidate.bounds, onBar))
             continue;
         hit.bar = int(bar);
-        const bool closable = m_dragged < 0 && canCloseDesks();
         for (size_t desk = 0; desk < candidate.desks.size(); ++desk) {
             const base::RectF &bounds = candidate.desks[desk].bounds;
             // Only a button that is on screen can be hit, so a tap that never hovered cannot close a desk.
-            const bool close = closable && candidate.desks[desk].closeShown
+            const bool close = m_dragged < 0 && candidate.desks[desk].closeShown
                     && containsWithEdges(scene::OverviewDeskBarNode::closeButtonRect(bounds), onBar);
             if (close || containsWithEdges(bounds, onBar)) {
                 hit.type = close ? Hit::Type::DeskClose : Hit::Type::Desk;
@@ -799,6 +814,10 @@ void OverviewController::move(const base::PointF &location)
     m_pointer = location;
     if (m_press && m_dragged < 0 && m_press->hit.type == Hit::Type::Item
         && m_state == State::Shown && distance(location, m_press->location) >= kDragThreshold) {
+        if (m_items[m_press->hit.index].window->state()->isFullscreen()) {
+            m_press.reset();
+            return;
+        }
         m_dragged = m_press->hit.index;
         const base::RectF &bounds = m_items[m_dragged].bounds;
         const base::PointF grab = m_press->location - bounds.topLeft();
@@ -807,11 +826,12 @@ void OverviewController::move(const base::PointF &location)
         m_hovered = -1;
     }
     if (m_press && m_dragged < 0 && !m_deskDrag && m_press->hit.type == Hit::Type::Desk
-        && m_state == State::Shown && m_manager->desks()->desks().size() > 1
+        && m_state == State::Shown
         && distance(location, m_press->location) >= kDragThreshold) {
         const Hit &hit = m_press->hit;
         if (hit.bar >= 0 && hit.bar < int(m_bars.size()) && hit.index >= 0
-            && hit.index < int(m_bars[size_t(hit.bar)].desks.size())) {
+            && hit.index < int(m_bars[size_t(hit.bar)].desks.size())
+            && m_barDesks[hit.bar].size() > 1 && !m_barDesks[hit.bar][hit.index]->isFullscreen()) {
             const base::RectF &bounds = m_bars[size_t(hit.bar)].desks[size_t(hit.index)].bounds;
             m_deskDrag = DeskDrag {hit.bar, m_barDesks[size_t(hit.bar)][size_t(hit.index)],
                                    m_press->location.x() - bounds.x(), hit.index};
@@ -883,6 +903,8 @@ void OverviewController::release(const base::PointF &location)
             || over.bar != press.hit.bar))
         return;
     DesksController *desks = m_manager->desks();
+    if (press.hit.bar >= 0 && press.hit.bar < int(m_barDesks.size()))
+        desks->setCurrentOutput(m_barDesks[press.hit.bar].front()->outputId());
     switch (press.hit.type) {
     case Hit::Type::Item:
         activateItem(press.hit.index);
@@ -900,15 +922,20 @@ void OverviewController::release(const base::PointF &location)
                 exit();
                 break;
             }
-            m_node->setContentHidden(true);
+            m_node->setContentHidden(true, m_bars[press.hit.bar].output);
             leave(nullptr);
         }
         break;
     case Hit::Type::DeskClose:
-        if (canCloseDesks() && press.hit.bar < int(m_barDesks.size())
+        if (press.hit.bar >= 0 && press.hit.bar < int(m_barDesks.size())
             && press.hit.index < int(m_barDesks[press.hit.bar].size())) {
-            if (Desk *desk = m_barDesks[press.hit.bar][press.hit.index])
+            Desk *desk = m_barDesks[press.hit.bar][press.hit.index];
+            if (desk->isFullscreen()) {
+                if (Window *owner = m_manager->windowById(desk->ownerWindowId()))
+                    owner->setFullscreen(false);
+            } else if (canCloseDesk(desk)) {
                 desks->removeDesk(desk, DesksCreationRemovalSource::Button);
+            }
         }
         setHover(hitTest(location));
         break;
@@ -946,6 +973,7 @@ void OverviewController::dropDesk()
     const DeskDrag drag = *m_deskDrag;
     m_deskDrag.reset();
     DesksController *desks = m_manager->desks();
+    desks->setCurrentOutput(drag.desk->outputId());
     const int from = desks->deskIndex(drag.desk);
     if (from >= 0 && drag.target >= 0)
         desks->reorderDesk(from, drag.target);
@@ -960,13 +988,15 @@ void OverviewController::drop(const base::PointF &location)
     m_dragged = -1;
     DesksController *desks = m_manager->desks();
     Desk *desk = nullptr;
+    if (target.bar >= 0 && target.bar < int(m_barDesks.size()))
+        desks->setCurrentOutput(m_barDesks[target.bar].front()->outputId());
     if ((target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
         && target.bar < int(m_barDesks.size())
         && target.index < int(m_barDesks[target.bar].size()))
         desk = m_barDesks[target.bar][target.index];
     else if (target.type == Hit::Type::NewDesk && desks->canCreateDesks())
         desk = desks->newDesk(DesksCreationRemovalSource::Button);
-    if (!desk || desk == desks->activeDesk()
+    if (!desk || desk->isFullscreen() || desk == desks->activeDesk()
         || !desks->moveWindowFromActiveDeskTo(window, desk)) {
         rebuild(true);
     }
@@ -1172,7 +1202,7 @@ void OverviewController::onWindowActivated(Window *gainedActive, Window *lostAct
         return;
     if (lostActive && !m_manager->hasWindow(lostActive))
         return;
-    if (m_manager->desks()->areDesksBeingModified())
+    if (m_manager->followingDisplays() || m_manager->desks()->areDesksBeingModified())
         return;
     exit();
 }

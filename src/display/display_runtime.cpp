@@ -26,6 +26,7 @@
 #include "scene/screen_transition_node.h"
 #include "wayland/protocols/wl_output.h"
 #include "wayland/server_util.h"
+#include "wm/desks/desks_controller.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 #include <algorithm>
@@ -382,6 +383,8 @@ void DisplayRuntime::setSecureScanout(bool secure)
     if (secureScanout == secure)
         return;
     secureScanout = secure;
+    if (secure)
+        windowManager.desks()->finishAnimations();
     if (!backend)
         return;
     for (const auto &output : backend->allOutputs())
@@ -413,15 +416,21 @@ void DisplayRuntime::setScreenTransition(scene::ScreenTransitionNode *transition
 }
 
 std::map<std::string, std::unique_ptr<render::Texture>>
-DisplayRuntime::captureOutputs(const std::function<void(render::Renderer &)> &paint)
+DisplayRuntime::captureOutputs(const std::function<void(render::Renderer &)> &paint,
+                               const std::optional<DisplayId> &logicalOutput)
 {
     std::map<std::string, std::unique_ptr<render::Texture>> frames;
     if (!backend)
+        return frames;
+    const auto *logical = logicalOutput ? displayManager.display(*logicalOutput) : nullptr;
+    if (logicalOutput && !logical)
         return frames;
     const auto outputs = backend->allOutputs();
     for (int index = 0; index < outputModels.size() && index < int(outputs.size()); ++index) {
         auto *model = outputModels.at(index);
         if (model->logicalExtent.isEmpty())
+            continue;
+        if (logical && !logical->hasDestination(DisplayId(model->displayId)))
             continue;
         auto texture = outputs[index]->renderOffscreen(
                 renderContext(*model, 0), paint);

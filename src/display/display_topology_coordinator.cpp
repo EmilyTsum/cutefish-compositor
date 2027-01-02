@@ -190,6 +190,7 @@ void DisplayTopologyCoordinator::run()
     empty.topologyGeneration = hardware->topologyGeneration;
     empty.revision = revision;
     empty.physicalDisplays = hardware->displays;
+    empty.pendingLayout = !hardware->displays.empty();
     for (auto &physical : empty.physicalDisplays)
         physical.currentMode.reset();
     if (!m_manager->installApplied(empty)) {

@@ -25,6 +25,7 @@ public:
     DeskPreferences &operator=(const DeskPreferences &) = delete;
     ~DeskPreferences() override;
 
+    void onDeskOutputsChanged() override;
     void onDeskAdded(const Desk *) override { save(); }
     void onDeskRemoved(const Desk *) override { save(); }
     void onDeskReordered(int, int) override { save(); }

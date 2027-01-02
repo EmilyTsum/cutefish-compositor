@@ -65,6 +65,11 @@ public:
     void close();
     void setBoundsContentReady(bool ready);
 
+    // The Space overlay owns the clock and the final frame.
+    bool beginExternalTransition(render::Renderer &renderer);
+    bool externallyDriven() const { return m_external; }
+    void renderExternalTransition(render::Renderer &renderer, double progress) const;
+
     void setStyle(Style style);
     // Off, Open and Close end at once; the other types still run.
     void setShowHideAnimation(bool enabled) { m_showHideAnimation = enabled; }
@@ -314,6 +319,8 @@ private:
     mutable bool m_firstFrame = true;
     bool m_closing = false;
     bool m_boundsContentReady = true;
+    bool m_external = false;
+    mutable std::optional<Sample> m_externalSample;
     float m_startOpacity = 1;
     float m_opacity = 1;
     mutable double m_scaleFrom = 1;

@@ -137,7 +137,7 @@ public:
 
     bool isActive() const { return m_motion != Motion::Still || m_position > 0; }
 
-    void setContentHidden(bool hidden);
+    void setContentHidden(bool hidden, const base::Rect &output = {});
     bool covers() const { return isActive() && !m_contentHidden; }
 
     // Runs from inside render(): must not change the scene.
@@ -153,7 +153,7 @@ public:
     bool paintsSubtree() const override { return covers(); }
     bool requiresFullRepaint() const override { return covers(); }
     bool acceptsInput(const base::PointF &) const override { return false; }
-    bool occludesOutput(const render::Renderer &) const override { return covers(); }
+    bool occludesOutput(const render::Renderer &renderer) const override;
     void releaseRenderResources() override;
 
 private:
@@ -188,6 +188,7 @@ private:
     base::RectF m_dragRect;
     int m_raised = -1;
     bool m_contentHidden = false;
+    base::Rect m_hiddenOutput;
     Chrome m_chrome;
 
     mutable Motion m_motion = Motion::Still;

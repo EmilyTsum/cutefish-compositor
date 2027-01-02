@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include "base/auto_reset.h"
 #include "base/event_loop.h"
 #include "base/strings.h"
 #include "compositor/compositor.h"
@@ -184,18 +185,19 @@ void WindowManager::setDisplayManager(display::DisplayManager *manager)
         return;
     m_displaysChanged.reset();
     m_displayManager = manager;
-    m_previousDisplays.clear();
+    m_followedRevision.reset();
+    followDisplays();
     notifyOutputsChanged();
     if (!m_displayManager)
         return;
-    if (m_displayManager->applied())
-        m_previousDisplays = m_displayManager->applied()->logicalDisplays;
     m_displaysChanged = m_displayManager->displaysChanged.connect(
             [this](uint64_t, uint64_t) {
-                if (!m_displayManager->applied()
-                    || m_displayManager->applied()->logicalDisplays.empty())
-                    return;
+                const base::AutoReset following(m_followingDisplays, true);
                 followDisplays();
+                if (!m_displayManager->applied() || m_displayManager->applied()->logicalDisplays.empty()) {
+                    notifyOutputsChanged();
+                    return;
+                }
                 const WMEvent event(WMEventType::WorkAreaChanged);
                 for (Window *window : std::vector<Window *>(m_stackingOrder)) {
                     if (!hasWindow(window))
@@ -234,13 +236,43 @@ void WindowManager::setDisplayManager(display::DisplayManager *manager)
 
 void WindowManager::followDisplays()
 {
-    if (!m_displayManager || !m_displayManager->applied()
-        || m_displayManager->applied()->logicalDisplays.empty())
+    const auto *applied = m_displayManager && m_displayManager->applied()
+            ? &*m_displayManager->applied() : nullptr;
+    // Reprobe clears the publication, then publishes a provisional empty
+    // layout. Keep the previous logical ids until a real layout is applied.
+    if (m_displayManager && (!applied || applied->pendingLayout)) {
+        m_followedRevision.reset();
+        m_desks->finishAnimations();
         return;
-    const auto &displays = m_displayManager->applied()->logicalDisplays;
-    const std::vector<display::LogicalDisplay> previous =
-            std::exchange(m_previousDisplays, displays);
-    if (previous.empty())
+    }
+    if (applied && m_followedRevision == applied->revision)
+        return;
+    if (!applied && m_previousDisplays.empty())
+        return;
+    const base::AutoReset following(m_followingDisplays, true);
+    m_followedRevision = applied ? std::optional(applied->revision) : std::nullopt;
+    const std::vector<display::LogicalDisplay> empty;
+    const auto &displays = applied ? applied->logicalDisplays : empty;
+    const auto previous = std::exchange(m_previousDisplays, displays);
+    std::map<display::DisplayId, display::DisplayId> successors;
+    std::set<display::DisplayId> used;
+    std::map<std::string, std::string> renamed;
+    // Prefer exact matches when several outputs collapse into one mirror group.
+    for (bool exact : {true, false}) {
+        for (const auto &old : previous) {
+            const auto *next = successorOf(displays, old);
+            if (!next || (next->id == old.id) != exact || !used.insert(next->id).second)
+                continue;
+            successors.emplace(old.id, next->id);
+            renamed.emplace(old.waylandName, next->waylandName);
+        }
+    }
+    for (auto &[window, name] : m_windowOutputs) {
+        if (auto it = renamed.find(name); it != renamed.end())
+            name = it->second;
+    }
+    m_desks->onOutputTopologyChanged(displays, successors);
+    if (previous.empty() || displays.empty())
         return;
     const auto primary = std::find_if(displays.begin(), displays.end(),
                                       [](const auto &logical) { return logical.primary; });
@@ -323,6 +355,40 @@ base::Rect WindowManager::outputBoundsFor(const Window *window) const
     return m_outputBounds;
 }
 
+display::DisplayId WindowManager::outputIdFor(const Window *window) const
+{
+    if (!m_displayManager || !m_displayManager->applied())
+        return {};
+    if (window) {
+        const auto target = m_windowOutputs.find(window);
+        if (target != m_windowOutputs.end() && !target->second.empty()) {
+            for (const auto &logical : m_displayManager->applied()->logicalDisplays) {
+                if (logical.waylandName == target->second)
+                    return logical.id;
+            }
+        }
+        if (const auto *logical = m_displayManager->displayForRect(window->bounds()))
+            return logical->id;
+    }
+    return primaryOutputId();
+}
+
+display::DisplayId WindowManager::outputIdAt(const base::PointF &location) const
+{
+    if (!m_displayManager)
+        return {};
+    if (const auto *logical = m_displayManager->displayAt(location))
+        return logical->id;
+    return primaryOutputId();
+}
+
+display::DisplayId WindowManager::primaryOutputId() const
+{
+    if (!m_displayManager || !m_displayManager->primaryDisplay())
+        return {};
+    return m_displayManager->primaryDisplay()->id;
+}
+
 int WindowManager::notchTopFor(const base::Rect &output) const
 {
     if (!m_menuBarPolicy.notchEnabled || !m_displayManager || !m_displayManager->applied())
@@ -386,8 +452,18 @@ void WindowManager::setNotchBars(const std::vector<base::Rect> &bars)
 
 void WindowManager::setWindowOutput(Window *window, const std::string &waylandName)
 {
-    if (window)
+    if (window) {
         m_windowOutputs[window] = waylandName;
+        if (window->state() && window->state()->isFullscreen() && m_displayManager
+            && m_displayManager->applied()) {
+            for (const auto &logical : m_displayManager->applied()->logicalDisplays) {
+                if (logical.waylandName == waylandName) {
+                    m_desks->retargetFullscreen(window, logical.id);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 void WindowManager::clearWindowOutput(Window *window)
@@ -663,6 +739,8 @@ Window *WindowManager::createWindow(compositor::Surface *rootSurface, const Wind
 {
     auto owned = std::make_unique<Window>(this, rootSurface, init.title, init.type);
     Window *window = owned.get();
+    if (!init.initialOutputName.empty())
+        m_windowOutputs[window] = init.initialOutputName;
     m_windows.push_back(std::move(owned));
 
     window->setApplicationId(init.applicationId);
@@ -736,7 +814,17 @@ Window *WindowManager::createWindow(compositor::Surface *rootSurface, const Wind
     }
 
     // Before anything is drawn or announced.
-    m_desks->onWindowAdded(window);
+    {
+        const base::AutoReset adding(m_addingWindow, window);
+        if (init.initialMaximized)
+            window->maximize();
+        if (init.initialFullscreen) {
+            window->setFullscreen(true);
+            if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node()))
+                animation->finish();
+        }
+        m_desks->onWindowAdded(window);
+    }
 
     restackScene();
 

@@ -56,6 +56,7 @@ protected:
 
     DesksController *m_controller = nullptr;
     scene::DeskSwitchNode *m_node = nullptr;
+    display::DisplayId m_output;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;
@@ -66,6 +67,25 @@ private:
     base::Timer m_screenshotTimeout;
     bool m_finished = false;
     base::WeakPtrFactory<DeskAnimationBase> m_weakFactory {this};
+};
+
+class FullscreenSpaceAnimation final : public DeskAnimationBase
+{
+public:
+    FullscreenSpaceAnimation(DesksController *controller, Window *owner, bool entering);
+    bool prepare();
+    bool includes(const Window *window) const;
+
+private:
+    bool startNode() override;
+    void onStartingDeskScreenshotTakenInternal(int) override { }
+    void onDeskSwitchAnimationFinishedInternal() override;
+
+    Window *m_owner;
+    bool m_entering;
+    std::vector<Window *> m_foreground;
+    std::set<const scene::Node *> m_excluded;
+    scene::DeskSwitchNode::Frames m_start;
 };
 
 class DeskActivationAnimation : public DeskAnimationBase

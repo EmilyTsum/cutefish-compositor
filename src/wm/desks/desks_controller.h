@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "scene/desk_switch_node.h"
+#include "display/display_types.h"
 #include "wm/activation.h"
 #include "wm/window_observer.h"
 
@@ -53,6 +54,7 @@ class DesksObserver
 {
 public:
     virtual ~DesksObserver() = default;
+    virtual void onDeskOutputsChanged() { }
     virtual void onDeskAdded(const Desk *desk) { }
     // After the desk left the list; it is destroyed right after.
     virtual void onDeskRemoved(const Desk *desk) { }
@@ -73,6 +75,24 @@ public:
     using Screenshotter = std::function<scene::DeskSwitchNode::Frames(
             const std::function<void(render::Renderer &)> &paint)>;
 
+    // All mutable Space state belonging to one logical output. The legacy
+    // accessors below expose the currently selected output for callers that
+    // predate per-display Spaces.
+    struct OutputDesks {
+        display::DisplayId output;
+        std::vector<std::unique_ptr<Desk>> desks;
+        Desk *activeDesk = nullptr;
+        Desk *pendingActivation = nullptr;
+        Desk *lastActiveUserDesk = nullptr;
+        bool modifying = false;
+        std::unique_ptr<DeskAnimationBase> animation;
+        std::unique_ptr<DeskAnimationBase> finishedAnimation;
+        scene::DeskSwitchNode *switchNode = nullptr;
+        base::Rect bounds;
+        std::string persistentKey;
+        bool restored = false;
+    };
+
     explicit DesksController(WindowManager *manager);
     DesksController(const DesksController &) = delete;
     DesksController &operator=(const DesksController &) = delete;
@@ -80,12 +100,33 @@ public:
 
     WindowManager *windowManager() const { return m_manager; }
 
-    const std::vector<std::unique_ptr<Desk>> &desks() const { return m_desks; }
-    Desk *activeDesk() const { return m_activeDesk; }
-    int activeDeskIndex() const { return deskIndex(m_activeDesk); }
+    const std::vector<std::unique_ptr<Desk>> &desks() const;
+    Desk *activeDesk() const { return current().activeDesk; }
+    int activeDeskIndex() const { return deskIndex(current().activeDesk); }
     int deskIndex(const Desk *desk) const;
     Desk *deskAt(int index) const;
+    Desk *userDeskAt(int index) const;
+    void finishAnimations();
+    void setOverlaysChanged(std::function<void()> changed) { m_overlaysChanged = std::move(changed); }
     Desk *deskById(uint32_t id) const;
+
+    const std::map<display::DisplayId, std::unique_ptr<OutputDesks>> &outputDesks() const
+    {
+        return m_outputDesks;
+    }
+    OutputDesks *desksForOutput(const display::DisplayId &output);
+    const OutputDesks *desksForOutput(const display::DisplayId &output) const;
+    Desk *activeDeskForOutput(const display::DisplayId &output) const;
+    void setCurrentOutput(const display::DisplayId &output);
+    const display::DisplayId &currentOutput() const { return m_currentOutput; }
+    Desk *lastUserDeskForOutput(const display::DisplayId &output) const;
+    void prepareFullscreenTransition(Window *window, bool entering, bool animate);
+    void commitFullscreenTransition(Window *window, bool entering);
+    void retargetFullscreen(Window *window, const display::DisplayId &output);
+    void onOutputTopologyChanged(const std::vector<display::LogicalDisplay> &displays,
+                                 const std::map<display::DisplayId, display::DisplayId> &successors);
+    void onWindowBoundsChanged(Window *window, const base::Rect &) override;
+    void onWindowDragStateChanged(Window *window, bool dragged) override;
 
     Desk *targetActiveDesk() const;
     Desk *chosenDesk() const;
@@ -135,15 +176,15 @@ public:
     void updateWindow(Window *window);
 
     // Without both, desks switch at once.
-    void setSwitchNode(scene::DeskSwitchNode *node) { m_switchNode = node; }
-    scene::DeskSwitchNode *switchNode() const { return m_switchNode; }
+    void setSwitchNode(scene::DeskSwitchNode *node) { current().switchNode = node; }
+    scene::DeskSwitchNode *switchNode() const { return current().switchNode; }
     void setWindowMoveNode(scene::SlideOutNode *node) { m_windowMoveNode = node; }
     void setScreenshotter(Screenshotter screenshotter)
     {
         m_screenshotter = std::move(screenshotter);
     }
 
-    DeskAnimationBase *animation() const { return m_animation.get(); }
+    DeskAnimationBase *animation() const { return current().animation.get(); }
 
     void onWindowActivating(Window *gainingActive, Window *losingActive) override;
     void onWindowActivated(Window *, Window *) override { }
@@ -155,6 +196,15 @@ private:
     friend class DeskAnimationBase;
     friend class DeskActivationAnimation;
     friend class DeskRemovalAnimation;
+    friend class FullscreenSpaceAnimation;
+
+    OutputDesks &current() { return *m_outputDesks.at(m_currentOutput); }
+    const OutputDesks &current() const { return *m_outputDesks.at(m_currentOutput); }
+    void addOutput(const display::DisplayId &id);
+    Desk *nearestUser(int index, const Desk *exclude = nullptr) const;
+    void enterFullscreenDesk(Window *window);
+    void removeFullscreenDesk(Desk *desk);
+    base::Rect outputBounds() const;
 
     scene::DeskSwitchNode::Frames takeScreenshots(
             const std::function<void(render::Renderer &)> &paint) const;
@@ -174,6 +224,7 @@ private:
     void updateDeskVisibility();
     void updateDeskVisibility(Window *window);
     bool isDeskWindow(const Window *window) const;
+    Desk *defaultDeskForWindow(const Window *window) const;
     Window *transientRoot(Window *window) const;
     const Window *transientRoot(const Window *window) const;
 
@@ -187,18 +238,18 @@ private:
     }
 
     WindowManager *m_manager = nullptr;
-    std::vector<std::unique_ptr<Desk>> m_desks;
-    Desk *m_activeDesk = nullptr;
-    Desk *m_deskToActivate = nullptr;
     std::map<const Window *, Desk *> m_windowDesks;
     std::set<const Window *> m_visibleOnAllDesks;
-    bool m_modifying = false;
-    std::unique_ptr<DeskAnimationBase> m_animation;
-    std::unique_ptr<DeskAnimationBase> m_finishedAnimation;
-    scene::DeskSwitchNode *m_switchNode = nullptr;
     scene::SlideOutNode *m_windowMoveNode = nullptr;
     Screenshotter m_screenshotter;
     std::vector<DesksObserver *> m_observers;
+
+    std::map<display::DisplayId, std::unique_ptr<OutputDesks>> m_outputDesks;
+    display::DisplayId m_currentOutput;
+    display::DisplayId m_primaryOutput;
+    std::function<void()> m_overlaysChanged;
+    std::set<Window *> m_transitioning;
+    std::set<Window *> m_suspendedAllDesks;
 };
 
 } // namespace cutefish::wm

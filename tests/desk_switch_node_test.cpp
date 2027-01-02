@@ -733,3 +733,55 @@ TEST(DeskSwitchNode, TheSceneSkipsItsClearUnderTheCoveringStrip)
     f.node->stop();
     EXPECT_TRUE(cleared("out"));
 }
+
+TEST(DeskSwitchNode, AnUnrelatedOutputCannotCaptureOccludeOrComplete)
+{
+    Fixture f;
+    render::Texture *source = nullptr;
+    f.node->start(Node::Type::Glide, 2, 0, 1, f.frames(&source, "a"), 1000);
+    f.node->takeEndingScreenshot(1);
+    EXPECT_TRUE(f.paint("b").empty());
+    EXPECT_FALSE(f.node->occludesOutput(f.renderer));
+    EXPECT_EQ(0, f.renderer.captures);
+    EXPECT_EQ(0, f.endingTaken);
+    f.paint("a");
+    ASSERT_EQ(1, f.endingTaken);
+    f.node->startAnimation();
+    f.now += 1000;
+    EXPECT_TRUE(f.paint("b").empty());
+    EXPECT_EQ(0, f.finished);
+    f.paint("a");
+    EXPECT_EQ(1, f.finished);
+}
+
+TEST(DeskSwitchNode, FullscreenWaitsForContentThenUsesOneProgressForBothLayers)
+{
+    for (bool timeout : {false, true}) {
+        Fixture f;
+        render::Texture *source = nullptr;
+        bool ready = false;
+        double progress = -1;
+        f.node->start(Node::Type::Fullscreen, 2, 0, 1, f.frames(&source), 1000);
+        f.node->setForeground({f.below}, [&] { return ready; },
+                              [&](render::Renderer &, double t) { progress = t; });
+        f.node->takeEndingScreenshot(1);
+        f.paint();
+        f.node->startAnimation();
+        f.now += 200;
+        f.paint();
+        EXPECT_DOUBLE_EQ(0, progress);
+        ready = !timeout;
+        f.now += timeout ? 320 : 10;
+        f.paint();
+        f.now += Node::kGlideDurationMs / 2;
+        const auto draw = Fixture::drawn(f.paint(), source);
+        ASSERT_TRUE(draw);
+        EXPECT_GT(progress, 0);
+        EXPECT_LT(progress, 1);
+        EXPECT_NEAR(-progress * f.node->slotDistance(1000), draw->target.x(), 0.51);
+        f.now += Node::kGlideDurationMs;
+        f.paint();
+        EXPECT_DOUBLE_EQ(1, progress);
+        EXPECT_EQ(1, f.finished);
+    }
+}
