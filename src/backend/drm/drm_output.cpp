@@ -7,14 +7,19 @@
 
 #include <GLES2/gl2.h>
 #include <drm_fourcc.h>
+#include <fcntl.h>
 #include <gbm.h>
+#include <sys/epoll.h>
+#include <unistd.h>
 #include <xf86drm.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <set>
 
@@ -97,6 +102,7 @@ DrmOutput::DrmOutput(DrmDeviceApi *device, Config config, std::function<bool()> 
 
 DrmOutput::~DrmOutput()
 {
+    stopEdrSysfsMonitoring();
     disable();
     for (auto &entry : m_events)
         retireEvent(std::move(entry.second));
@@ -486,6 +492,7 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
                            : m_activeHdrFormat == HdrPixelFormat::Pq10Bit ? " AR30" : " XR24");
 
     m_scanout->setColorTransform(m_colorTransform);
+    initEdrSysfsMonitoring();
 
     m_cursor = DrmCursor::create(m_device, m_config.crtcId);
     m_scanout->setHardwareCursor(m_cursor != nullptr);
@@ -518,6 +525,137 @@ void DrmOutput::setEdidHdrLuminance(float minLuminance, float maxLuminance, floa
     m_hdrMetadataBlob = newBlob;
     if (m_hdrState.active() && m_scanout)
         m_scanout->setHdrOutput(true, m_hdrMetadataBlob);
+    refreshBacklightLuminance(true);
+}
+
+void DrmOutput::stopEdrSysfsMonitoring()
+{
+    if (m_edrHeadroomWatch) {
+        if (auto *loop = core::mainLoop())
+            loop->unwatch(m_edrHeadroomWatch);
+        m_edrHeadroomWatch = 0;
+    }
+    if (m_edrHeadroomFd >= 0) {
+        ::close(m_edrHeadroomFd);
+        m_edrHeadroomFd = -1;
+    }
+}
+
+void DrmOutput::initEdrSysfsMonitoring()
+{
+    stopEdrSysfsMonitoring();
+    if (!m_backend || m_config.name.empty())
+        return;
+
+    std::error_code ec;
+    const std::string suffix = "-" + m_config.name;
+    const std::filesystem::path drmDir("/sys/class/drm");
+    if (std::filesystem::is_directory(drmDir, ec)) {
+        for (const auto &entry : std::filesystem::directory_iterator(drmDir, ec)) {
+            const std::string name = entry.path().filename().string();
+            if (!name.starts_with("card") || !name.ends_with(suffix))
+                continue;
+            const auto candidate = entry.path() / "fp16_headroom_milli";
+            if (!std::filesystem::exists(candidate, ec))
+                continue;
+            const int fd = ::open(candidate.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0) {
+                m_edrHeadroomFd = fd;
+                onEdrHeadroomEvent();
+                if (auto *loop = core::mainLoop()) {
+                    m_edrHeadroomWatch =
+                            loop->watch(m_edrHeadroomFd, EPOLLPRI | EPOLLERR,
+                                        [this](uint32_t) { onEdrHeadroomEvent(); });
+                }
+                CF_INFO(cfDrm) << "Watching EDR headroom sysfs" << candidate.string()
+                               << "for" << publicName();
+                break;
+            }
+        }
+    }
+
+    if (m_config.name.starts_with("eDP-")) {
+        const std::filesystem::path blDir("/sys/class/backlight");
+        if (std::filesystem::is_directory(blDir, ec)) {
+            std::filesystem::path chosen;
+            for (const auto &entry : std::filesystem::directory_iterator(blDir, ec)) {
+                const auto brightness = entry.path() / "brightness";
+                const auto maxBrightness = entry.path() / "max_brightness";
+                if (!std::filesystem::exists(brightness, ec)
+                    || !std::filesystem::exists(maxBrightness, ec))
+                    continue;
+                if (entry.path().filename().string().find("apple") != std::string::npos) {
+                    chosen = entry.path();
+                    break;
+                }
+                if (chosen.empty())
+                    chosen = entry.path();
+            }
+            if (!chosen.empty()) {
+                m_backlightBrightnessPath = (chosen / "brightness").string();
+                m_backlightMaxPath = (chosen / "max_brightness").string();
+                refreshBacklightLuminance(true);
+            }
+        }
+    }
+}
+
+void DrmOutput::onEdrHeadroomEvent()
+{
+    if (m_edrHeadroomFd < 0)
+        return;
+    if (::lseek(m_edrHeadroomFd, 0, SEEK_SET) < 0)
+        return;
+    char buf[64] = {};
+    const ssize_t n = ::read(m_edrHeadroomFd, buf, sizeof(buf) - 1);
+    if (n <= 0)
+        return;
+    buf[n] = '\0';
+    char *end = nullptr;
+    const long milli = std::strtol(buf, &end, 10);
+    if (end == buf || milli <= 0)
+        return;
+    const float nextHeadroom = std::max(1.0f, static_cast<float>(milli) / 1000.0f);
+    if (std::abs(nextHeadroom - m_hdrCapabilities.liveHeadroom) >= 0.001f) {
+        m_hdrCapabilities.liveHeadroom = nextHeadroom;
+        if (m_hdrState.active())
+            scheduleFrame(Reason::Scene);
+    }
+    refreshBacklightLuminance(false);
+}
+
+void DrmOutput::refreshBacklightLuminance(bool force)
+{
+    if (m_backlightBrightnessPath.empty() || m_backlightMaxPath.empty())
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && m_lastBacklightRead.time_since_epoch().count() != 0
+        && now - m_lastBacklightRead < std::chrono::milliseconds(200))
+        return;
+    m_lastBacklightRead = now;
+
+    long brightness = 0;
+    long maxBrightness = 0;
+    {
+        std::ifstream bf(m_backlightBrightnessPath);
+        std::ifstream mf(m_backlightMaxPath);
+        if (!(bf >> brightness) || !(mf >> maxBrightness) || maxBrightness <= 0)
+            return;
+    }
+    const float panelMax = panelMaxLuminance(m_hdrCapabilities);
+    const float fraction = std::clamp(static_cast<float>(brightness) / static_cast<float>(maxBrightness),
+                                      0.0f, 1.0f);
+    const float currentSdrNits = std::clamp(panelMax * fraction, 1.0f, panelMax);
+    const float nextRatio = panelMax / currentSdrNits;
+    m_hdrCapabilities.currentSdrLuminance = currentSdrNits;
+    if (m_lastAdvertisedHeadroomRatio <= 0.0f) {
+        m_lastAdvertisedHeadroomRatio = nextRatio;
+        return;
+    }
+    if (shouldUpdateAdvertisedHeadroom(m_lastAdvertisedHeadroomRatio, nextRatio)) {
+        m_lastAdvertisedHeadroomRatio = nextRatio;
+        hdrActiveChanged();
+    }
 }
 
 void DrmOutput::setHdrVisible(bool visible)
@@ -1104,6 +1242,7 @@ uint64_t DrmOutput::aimedNs() const
 
 void DrmOutput::wakeup()
 {
+    refreshBacklightLuminance(false);
     const auto frame = m_scheduler.begin();
     const bool drawn = frame
             && (!m_beginFrameCallback

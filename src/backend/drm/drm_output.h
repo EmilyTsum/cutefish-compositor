@@ -347,6 +347,10 @@ private:
     void onFlipTimeout();
     // The kernel keeps the event's address as its cookie, so it must outlive
     // this output.
+    void initEdrSysfsMonitoring();
+    void stopEdrSysfsMonitoring();
+    void onEdrHeadroomEvent();
+    void refreshBacklightLuminance(bool force);
     void retireEvent(std::unique_ptr<FlipEvent> event);
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0);
     // Copies the CRTC's current framebuffer when the sizes match and clears it
@@ -394,6 +398,12 @@ private:
     bool m_hdrLastCommitRejected = false;
     core::ColorDescription m_sdrOutputDescription = core::ColorDescription::srgb();
     uint32_t m_hdrMetadataBlob = 0;
+    int m_edrHeadroomFd = -1;
+    uint64_t m_edrHeadroomWatch = 0;
+    std::string m_backlightBrightnessPath;
+    std::string m_backlightMaxPath;
+    std::chrono::steady_clock::time_point m_lastBacklightRead {};
+    float m_lastAdvertisedHeadroomRatio = 0.0f;
     std::unique_ptr<DrmCursor> m_cursor;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.

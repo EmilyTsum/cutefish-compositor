@@ -96,14 +96,15 @@ vec3 applyInvEotf(vec3 c, int tf, float power) {
 vec3 toneMap(vec3 c) {
     float srcHeadroom = max(uSrcMaxLuminance / max(uSrcReference, 0.001), 1.0);
     float headroom = max(uDstMaxLuminance / max(uDstReference, 0.001), 1.0);
-    bool needsToneMap = srcHeadroom > headroom + 1e-4 || (uSrcTf == 2 && uDstTf != 2);
+    bool needsToneMap = (uSrcTf == 2 || uSrcTf == 4 || uSrcTf == 5)
+                        || srcHeadroom > headroom + 1e-4;
     if (!needsToneMap)
         return c;
     float peakChannel = max(max(c.r, c.g), max(c.b, 0.0));
-    float knee = 0.8 * headroom;
+    float knee = max(0.8 * headroom, min(0.95, 0.95 * headroom));
     if (peakChannel <= knee)
         return c;
-    float span = headroom - knee;
+    float span = max(headroom - knee, 1e-5);
     float excess = peakChannel - knee;
     float mapped = knee + span * excess / (excess + span);
     return c * (mapped / max(peakChannel, 1e-6));

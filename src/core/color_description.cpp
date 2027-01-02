@@ -371,8 +371,10 @@ std::array<float, 3> ColorConversion::apply(float r, float g, float b) const
 
     const float sourceHeadroom = std::max(sourceMaxLuminance / sourceReferenceLuminance, 1.0f);
     const float targetHeadroom = std::max(targetMaxLuminance / targetReferenceLuminance, 1.0f);
-    const bool needsToneMap = sourceHeadroom > targetHeadroom + 1e-4f
-            || (sourceTf == TransferFunction::Linear && targetTf != TransferFunction::Linear);
+    const bool needsToneMap = sourceTf == TransferFunction::Linear
+            || sourceTf == TransferFunction::St2084Pq
+            || sourceTf == TransferFunction::Hlg
+            || sourceHeadroom > targetHeadroom + 1e-4f;
 
     float mappedR = linearR;
     float mappedG = linearG;
@@ -488,13 +490,14 @@ float toneMapToPeak(float value, float referenceWhite, float outputPeak)
     const float white = finitePositive(referenceWhite, 80.0f);
     const float peak = std::max(finitePositive(outputPeak, white), white);
     const float headroom = peak / white;
-    // Smooth C1 highlight shoulder starting at 80% of target headroom. Values
-    // below the knee pass through unchanged; highlights compress monotonically
-    // toward `headroom` without collapsing to a flat ceiling.
-    const float knee = 0.8f * headroom;
+    // Smooth C1 highlight shoulder starting at max(0.8 * headroom, min(0.95, 0.95 * headroom)).
+    // When headroom >= 1.25, SDR [0..1] passes through completely untouched; even
+    // at headroom == 1.0 (ramp start / 100% brightness), SDR white 1.0 maps to
+    // 0.975 while HDR highlights roll off smoothly toward `headroom` without clipping.
+    const float knee = std::max(0.8f * headroom, std::min(0.95f, 0.95f * headroom));
     if (value <= knee)
         return value;
-    const float span = headroom - knee;
+    const float span = std::max(headroom - knee, 1e-5f);
     const float excess = value - knee;
     return knee + span * excess / (excess + span);
 }
