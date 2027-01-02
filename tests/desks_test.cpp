@@ -1399,3 +1399,24 @@ TEST_F(DeskAnimationTest, FullscreenWaitsForTheResizedXdgCommit)
     finish();
     EXPECT_FALSE(node->isActive());
 }
+
+TEST_F(DeskAnimationTest, ExitingFullscreenSkipsAnimationWhenOriginDiffersFromReturnDesk)
+{
+    addDesks(1);
+    Desk *origin = desk(0);
+    Desk *other = desk(1);
+    Window *window = makeWindow();
+    window->setFullscreen(true);
+    finish();
+    Desk *space = desks->deskOf(window);
+    ASSERT_TRUE(space && space->isFullscreen());
+    space->setFullscreenMetadata(window->id(), origin->id(), 0, other->id());
+
+    window->setFullscreen(false);
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_FALSE(node->isActive());
+    EXPECT_EQ(origin, desks->activeDesk());
+    EXPECT_EQ(origin, desks->deskOf(window));
+    EXPECT_TRUE(window->isVisible());
+    EXPECT_EQ(window, active());
+}

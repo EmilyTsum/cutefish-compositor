@@ -267,9 +267,18 @@ void WindowManager::followDisplays()
             renamed.emplace(old.waylandName, next->waylandName);
         }
     }
-    for (auto &[window, name] : m_windowOutputs) {
-        if (auto it = renamed.find(name); it != renamed.end())
-            name = it->second;
+    std::set<std::string> currentNames;
+    for (const auto &logical : displays)
+        currentNames.insert(logical.waylandName);
+    for (auto it = m_windowOutputs.begin(); it != m_windowOutputs.end();) {
+        if (auto mapped = renamed.find(it->second); mapped != renamed.end()) {
+            it->second = mapped->second;
+            ++it;
+        } else if (!displays.empty() && !currentNames.contains(it->second)) {
+            it = m_windowOutputs.erase(it);
+        } else {
+            ++it;
+        }
     }
     m_desks->onOutputTopologyChanged(displays, successors);
     if (previous.empty() || displays.empty())

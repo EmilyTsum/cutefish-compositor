@@ -472,13 +472,18 @@ void OverviewController::updateChrome()
                         || m_press->hit.type == Hit::Type::NewDesk)
             ? hitTest(m_press->touch ? m_touchLocation : m_pointer)
             : Hit();
+    const Desk *draggedDesk = m_dragged >= 0 && m_dragged < count
+            ? m_manager->desks()->deskOf(m_items[m_dragged].window)
+            : nullptr;
     for (size_t index = 0; index < m_bars.size(); ++index) {
         auto &bar = m_bars[index];
+        const bool canDropOnBar = m_dragged >= 0 && draggedDesk && !m_barDesks[index].empty()
+                && m_barDesks[index].front()->outputId() == draggedDesk->outputId();
         for (size_t desk = 0; desk < bar.desks.size(); ++desk) {
             const bool on = (target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
                     && target.bar == int(index) && target.index == int(desk);
             const Desk *space = m_barDesks[index][desk];
-            bar.desks[desk].highlighted = on && m_dragged >= 0 && !space->isFullscreen();
+            bar.desks[desk].highlighted = on && canDropOnBar && !space->isFullscreen();
             const bool stillOn = m_press && pressedOn.type == m_press->hit.type
                     && pressedOn.bar == m_press->hit.bar && pressedOn.index == m_press->hit.index
                     && pressedOn.bar == int(index) && pressedOn.index == int(desk);
@@ -489,7 +494,8 @@ void OverviewController::updateChrome()
             bar.desks[desk].closePressed =
                     bar.desks[desk].closeShown && stillOn && pressedOn.type == Hit::Type::DeskClose;
         }
-        bar.newDeskHighlighted = target.type == Hit::Type::NewDesk && target.bar == int(index);
+        bar.newDeskHighlighted = target.type == Hit::Type::NewDesk && target.bar == int(index)
+                && (m_dragged < 0 || canDropOnBar);
         bar.newDeskPressed = m_press && m_press->hit.type == Hit::Type::NewDesk
                 && m_press->hit.bar == int(index) && pressedOn.type == Hit::Type::NewDesk
                 && pressedOn.bar == int(index);
@@ -987,15 +993,19 @@ void OverviewController::drop(const base::PointF &location)
     const Hit target = hitTest(location);
     m_dragged = -1;
     DesksController *desks = m_manager->desks();
+    Desk *source = desks->deskOf(window);
     Desk *desk = nullptr;
-    if (target.bar >= 0 && target.bar < int(m_barDesks.size()))
+    const bool sameOutput = source && target.bar >= 0 && target.bar < int(m_barDesks.size())
+            && !m_barDesks[target.bar].empty()
+            && m_barDesks[target.bar].front()->outputId() == source->outputId();
+    if (sameOutput) {
         desks->setCurrentOutput(m_barDesks[target.bar].front()->outputId());
-    if ((target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
-        && target.bar < int(m_barDesks.size())
-        && target.index < int(m_barDesks[target.bar].size()))
-        desk = m_barDesks[target.bar][target.index];
-    else if (target.type == Hit::Type::NewDesk && desks->canCreateDesks())
-        desk = desks->newDesk(DesksCreationRemovalSource::Button);
+        if ((target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
+            && target.index >= 0 && target.index < int(m_barDesks[target.bar].size()))
+            desk = m_barDesks[target.bar][target.index];
+        else if (target.type == Hit::Type::NewDesk && desks->canCreateDesks())
+            desk = desks->newDesk(DesksCreationRemovalSource::Button);
+    }
     if (!desk || desk->isFullscreen() || desk == desks->activeDesk()
         || !desks->moveWindowFromActiveDeskTo(window, desk)) {
         rebuild(true);

@@ -11,6 +11,7 @@
 #include "wm/desks/desk.h"
 #include "wm/desks/desk_preferences.h"
 #include "wm/gestures/wm_gesture_handler.h"
+#include "wm/wm_event.h"
 
 namespace {
 
@@ -411,11 +412,148 @@ TEST_F(MultiDisplayShellSurfaceTest, OverflowAndZeroOutputsPreserveMembership)
     EXPECT_EQ(first, desks->activeDesk());
     EXPECT_FALSE(first->outputId().isValid());
     ASSERT_TRUE(displays.installApplied(
-            {"instance", 1, 4, {}, {logicalDisplay("b", kSecondary, true)}, {}}));
-    EXPECT_EQ(displayId("b"), first->outputId());
+            {"instance", 1, 4, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    EXPECT_EQ(displayId("a"), first->outputId());
     EXPECT_EQ(first, desks->deskOf(window));
     EXPECT_EQ(first, desks->activeDesk());
     EXPECT_EQ(8u, desks->desks().size());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, ReconnectingADifferentDisplayAfterZeroOutputsRestoresItsOwnSpaces)
+{
+    test::TemporaryDirectory directory;
+    const auto file = directory.filePath("desks.conf");
+    {
+        base::Settings saved(file);
+        saved.setValue("Desks/Displays/edid-a/Count", 2);
+        saved.setValue("Desks/Displays/edid-a/Active", 0);
+        saved.setValue("Desks/Displays/edid-a/Names", std::vector<std::string>{"A1", "A2"});
+        saved.setValue("Desks/Displays/edid-b/Count", 3);
+        saved.setValue("Desks/Displays/edid-b/Active", 2);
+        saved.setValue("Desks/Displays/edid-b/Names", std::vector<std::string>{"B1", "B2", "B3"});
+    }
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    auto *desks = manager.desks();
+    DeskPreferences preferences(desks, file);
+    ASSERT_EQ(2u, desks->desksForOutput(displayId("a"))->desks.size());
+    ASSERT_EQ("A1", desks->activeDeskForOutput(displayId("a"))->name());
+
+    pointerAt({100, 100});
+    Window *window = mapApp("files", {300, 200})->window();
+    Desk *origin = desks->deskOf(window);
+    ASSERT_EQ("A1", origin->name());
+
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 3, {}, {}, {}}));
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 4, {}, {logicalDisplay("b", kSecondary, true)}, {}}));
+
+    const auto *bState = desks->desksForOutput(displayId("b"));
+    ASSERT_NE(nullptr, bState);
+    EXPECT_EQ("B3", desks->activeDeskForOutput(displayId("b"))->name());
+    ASSERT_EQ(4u, bState->desks.size());
+    EXPECT_EQ("B1", bState->desks[0]->name());
+    EXPECT_EQ("B2", bState->desks[1]->name());
+    EXPECT_EQ("B3", bState->desks[2]->name());
+    EXPECT_EQ(origin, bState->desks[3].get());
+    EXPECT_EQ(displayId("b"), origin->outputId());
+    EXPECT_EQ(origin, desks->deskOf(window));
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, ExitingFullscreenAcrossDisplaysRestoresMaximizedAndSnappedBoundsOnOriginDisplay)
+{
+    auto *desks = manager.desks();
+    pointerAt({100, 100});
+    ShellSurface *maximized = mapApp("files", {300, 200});
+    Desk *origin = desks->deskOf(maximized->window());
+    ASSERT_EQ(displayId("a"), origin->outputId());
+    maximized->window()->maximize();
+    ASSERT_EQ(kPrimaryWorkArea, maximized->window()->bounds());
+
+    maximized->setFullscreenOutput("Cutefish-b");
+    maximized->setFullscreen(true);
+    ASSERT_EQ(kSecondary, maximized->window()->bounds());
+    ASSERT_EQ(displayId("b"), desks->deskOf(maximized->window())->outputId());
+    maximized->setFullscreen(false);
+    EXPECT_TRUE(maximized->window()->state()->isMaximized());
+    EXPECT_EQ(kPrimaryWorkArea, maximized->window()->bounds());
+    EXPECT_EQ(origin, desks->deskOf(maximized->window()));
+
+    ShellSurface *snapped = mapApp("editor", {300, 200});
+    snapped->window()->state()->onEvent(WMEvent(WMEventType::SnapPrimary));
+    const base::Rect snappedBounds = snapped->window()->bounds();
+    ASSERT_TRUE(kPrimaryWorkArea.contains(snappedBounds));
+    snapped->setFullscreen(true);
+    snapped->setFullscreenOutput("Cutefish-b");
+    ASSERT_EQ(kSecondary, snapped->window()->bounds());
+    snapped->setFullscreen(false);
+    EXPECT_EQ(WindowStateType::PrimarySnapped, snapped->window()->stateType());
+    EXPECT_EQ(snappedBounds, snapped->window()->bounds());
+    EXPECT_EQ(origin, desks->deskOf(snapped->window()));
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, ExitingFullscreenAcrossDisplaysActivatesInactiveOriginWithoutHidingWindow)
+{
+    auto *desks = manager.desks();
+    desks->setCurrentOutput(displayId("a"));
+    Desk *origin = desks->activeDeskForOutput(displayId("a"));
+    Desk *secondA = desks->newDesk(DesksCreationRemovalSource::Api);
+    ASSERT_NE(nullptr, secondA);
+
+    pointerAt({100, 100});
+    ShellSurface *shell = mapApp("video", {300, 200});
+    Window *window = shell->window();
+    ASSERT_EQ(origin, desks->deskOf(window));
+    ASSERT_EQ(window, manager.activation()->activeWindow());
+
+    shell->setFullscreenOutput("Cutefish-b");
+    shell->setFullscreen(true);
+    ASSERT_EQ(displayId("b"), desks->deskOf(window)->outputId());
+    ASSERT_EQ(window, manager.activation()->activeWindow());
+
+    desks->setCurrentOutput(displayId("a"));
+    desks->activateDesk(secondA, DesksSwitchSource::ApiSwitch);
+    ASSERT_FALSE(origin->isActive());
+    ASSERT_TRUE(secondA->isActive());
+
+    shell->setFullscreen(false);
+    EXPECT_TRUE(origin->isActive());
+    EXPECT_FALSE(secondA->isActive());
+    EXPECT_EQ(origin, desks->deskOf(window));
+    EXPECT_FALSE(window->isDeskHidden());
+    EXPECT_TRUE(window->isVisible());
+    EXPECT_EQ(window, manager.activation()->activeWindow());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, MinimizedFullscreenWindowClearsStaleOutputWhenDisplayDisconnects)
+{
+    auto *desks = manager.desks();
+    pointerAt({100, 100});
+    ShellSurface *shell = mapApp("video", {300, 200});
+    Window *window = shell->window();
+    shell->setFullscreenOutput("Cutefish-b");
+    shell->setFullscreen(true);
+    ASSERT_EQ(kSecondary, window->bounds());
+
+    window->minimize();
+    ASSERT_TRUE(window->state()->isMinimized());
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    ASSERT_TRUE(displays.installApplied(
+            {"instance",
+             1,
+             3,
+             {},
+             {logicalDisplay("a", kPrimary, true), logicalDisplay("b", kSecondary, false)},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+
+    EXPECT_EQ(displayId("a"), manager.outputIdFor(window));
+    window->restore();
+    EXPECT_TRUE(window->state()->isFullscreen());
+    EXPECT_EQ(kPrimary, window->bounds());
+    EXPECT_EQ(displayId("a"), desks->deskOf(window)->outputId());
 }
 
 TEST_F(MultiDisplayShellSurfaceTest, ReprobeRetainsSpacesAcrossAProvisionalEmptyLayout)

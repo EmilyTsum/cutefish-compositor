@@ -173,31 +173,44 @@ void DesksController::onOutputTopologyChanged(
         m_outputDesks.emplace(to, std::move(it->second));
         previous.erase(it);
     };
+    const auto persistentKeyFor = [&](const display::LogicalDisplay &logical) {
+        std::string key = logical.id.value();
+        if (const auto &hardware = m_manager->displayManager()->hardware()) {
+            for (const auto &physical : hardware->displays) {
+                if (logical.hasDestination(physical.sessionId) && !physical.persistentKey.empty()) {
+                    key = physical.persistentKey;
+                    if (physical.sessionId == logical.id)
+                        break;
+                }
+            }
+        }
+        return key;
+    };
     for (const auto &[from, to] : successors)
         adopt(from, to);
     if (displays.empty()) {
         adopt(previousPrimary, {});
         if (m_outputDesks.empty())
             addOutput({});
-    } else {
-        adopt({}, primary);
+    } else if (const auto it = previous.find({}); it != previous.end()) {
+        const std::string &heldKey = it->second->persistentKey;
+        if (heldKey.empty()) {
+            adopt({}, primary);
+        } else {
+            for (const auto &logical : displays) {
+                if (persistentKeyFor(logical) == heldKey) {
+                    adopt({}, logical.id);
+                    break;
+                }
+            }
+        }
     }
     for (const auto &logical : displays) {
         if (!m_outputDesks.contains(logical.id))
             addOutput(logical.id);
         auto &state = *m_outputDesks.at(logical.id);
         state.bounds = logical.bounds;
-        state.persistentKey = logical.id.value();
-        const auto &hardware = m_manager->displayManager()->hardware();
-        if (hardware) {
-            for (const auto &physical : hardware->displays) {
-                if (logical.hasDestination(physical.sessionId) && !physical.persistentKey.empty()) {
-                    state.persistentKey = physical.persistentKey;
-                    if (physical.sessionId == logical.id)
-                        break;
-                }
-            }
-        }
+        state.persistentKey = persistentKeyFor(logical);
     }
     m_currentOutput = primary;
     const base::AutoReset modifying(current().modifying, true);
@@ -242,9 +255,18 @@ void DesksController::prepareFullscreenTransition(Window *window, bool entering,
     if (switchNode())
         switchNode()->stop();
     desk = deskOf(window);
-    if (animate && !m_manager->followingDisplays() && m_manager->allowsActivation()
-        && (!m_manager->overview() || !m_manager->overview()->isActive())
-        && window->isVisible() && (!desk || desk->outputId() == output) && switchNode()) {
+    bool canAnimate = animate && !m_manager->followingDisplays() && m_manager->allowsActivation()
+            && (!m_manager->overview() || !m_manager->overview()->isActive())
+            && window->isVisible() && (!desk || desk->outputId() == output) && switchNode();
+    if (canAnimate && !entering && desk && desk->isFullscreen()) {
+        Desk *origin = deskById(desk->originDeskId());
+        Desk *back = deskById(desk->returnDeskId());
+        if (!back || back->outputId() != output)
+            back = nearestUser(std::min(desk->originIndex(), int(desks().size()) - 1));
+        if (origin && (origin->outputId() != output || origin != back))
+            canAnimate = false;
+    }
+    if (canAnimate) {
         auto effect = std::make_unique<FullscreenSpaceAnimation>(this, window, entering);
         if (effect->prepare()) {
             current().animation = std::move(effect);
@@ -289,6 +311,19 @@ void DesksController::removeFullscreenDesk(Desk *desk)
     if (!origin || origin->isFullscreen())
         origin = back;
     const bool wasActive = desk->isActive();
+    if (wasActive && origin != back && origin->outputId() == m_currentOutput)
+        back = origin;
+    if (wasActive && origin->outputId() != m_currentOutput && !origin->isActive()) {
+        const uint32_t originId = origin->id();
+        const base::AutoReset selected(m_currentOutput, origin->outputId());
+        if (current().animation)
+            current().animation->finishNow();
+        origin = deskById(originId);
+        if (!origin || origin->isFullscreen())
+            origin = back;
+        else if (!origin->isActive())
+            activateDeskInternal(origin, false);
+    }
     if (wasActive)
         back->m_active = true;
     for (Window *root : std::vector<Window *>(desk->windows()))
