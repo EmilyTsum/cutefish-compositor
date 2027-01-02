@@ -4,6 +4,8 @@
 
 #include "display/edid.h"
 
+#include <cmath>
+
 #include "base/hash.h"
 #include "base/strings.h"
 
@@ -43,6 +45,72 @@ float edidChromaticityCoord(unsigned highByte, unsigned lowBits)
 {
     const unsigned value = (highByte << 2) | (lowBits & 0x3u);
     return static_cast<float>(value) / 1024.0f;
+}
+
+bool validEdidBlockChecksum(std::string_view edid, size_t offset)
+{
+    if (offset + 128 > edid.size())
+        return false;
+    unsigned checksum = 0;
+    for (size_t i = 0; i < 128; ++i)
+        checksum += static_cast<unsigned char>(edid[offset + i]);
+    return (checksum & 255u) == 0;
+}
+
+// CTA-861-G section 7.5.13 HDR Static Metadata Data Block (Extended Tag 0x06).
+std::optional<HdrEdidMetadata> parseCtaHdrMetadata(std::string_view edid)
+{
+    const auto byteAt = [&](size_t index) -> uint8_t {
+        return static_cast<uint8_t>(static_cast<unsigned char>(edid[index]));
+    };
+
+    for (size_t block = 128; block + 128 <= edid.size(); block += 128) {
+        if (!validEdidBlockChecksum(edid, block))
+            continue;
+        if (byteAt(block) != 0x02u) // CTA-861 Extension tag
+            continue;
+        const size_t dtdOffset = byteAt(block + 2);
+        if (dtdOffset <= 4 || dtdOffset > 127)
+            continue;
+
+        size_t pos = 4;
+        while (pos < dtdOffset) {
+            const uint8_t header = byteAt(block + pos);
+            const uint8_t tagCode = (header >> 5) & 0x07u;
+            const size_t length = header & 0x1fu;
+            if (pos + 1 + length > dtdOffset)
+                break;
+
+            if (tagCode == 0x07u && length >= 3 && byteAt(block + pos + 1) == 0x06u) {
+                HdrEdidMetadata hdr;
+                hdr.eotfMask = byteAt(block + pos + 2);
+                hdr.staticMetadataMask = byteAt(block + pos + 3);
+                if (length >= 4) {
+                    const uint8_t cvMax = byteAt(block + pos + 4);
+                    if (cvMax > 0)
+                        hdr.maxLuminance = static_cast<float>(50.0 * std::pow(2.0, cvMax / 32.0));
+                }
+                if (length >= 5) {
+                    const uint8_t cvFall = byteAt(block + pos + 5);
+                    if (cvFall > 0) {
+                        hdr.maxFrameAverageLuminance =
+                                static_cast<float>(50.0 * std::pow(2.0, cvFall / 32.0));
+                    }
+                }
+                if (length >= 6 && hdr.maxLuminance && *hdr.maxLuminance > 0.0f) {
+                    const uint8_t cvMin = byteAt(block + pos + 6);
+                    if (cvMin > 0) {
+                        const double ratio = static_cast<double>(cvMin) / 255.0;
+                        hdr.minLuminance = static_cast<float>(
+                                static_cast<double>(*hdr.maxLuminance) * ratio * ratio / 100.0);
+                    }
+                }
+                return hdr;
+            }
+            pos += 1 + length;
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -100,6 +168,8 @@ EdidInfo parseEdid(std::string_view edid)
     };
     if (primaries.isValid())
         info.primaries = primaries;
+
+    info.hdr = parseCtaHdrMetadata(edid);
 
     return info;
 }

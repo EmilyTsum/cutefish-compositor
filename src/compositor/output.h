@@ -64,6 +64,10 @@ struct Output {
     base::Rect nativeContentRect;
     base::Size logicalExtent;
     std::string displayId;
+    // Active KMS / renderer output encoding color description (SDR while idle).
     core::ColorDescription colorDescription = core::ColorDescription::srgb();
+    // Output capability description advertised to Wayland clients via
+    // wp_color_management_output_v1 / surface_feedback_v1.
+    core::ColorDescription advertisedColorDescription = core::ColorDescription::srgb();
 };
 } // namespace cutefish::compositor

@@ -473,7 +473,12 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
         m_activeHdrFormat = HdrPixelFormat::Sdr;
     if (m_hdrCapabilities.hasHdrMetadata) {
         HdrStaticMetadata metadata;
-        metadata.maxLuminance = 10000.0f;
+        metadata.minLuminance = panelMinLuminance(m_hdrCapabilities);
+        metadata.maxLuminance = panelMaxLuminance(m_hdrCapabilities);
+        if (m_hdrCapabilities.edidMaxFall > 0.0f) {
+            metadata.maxFrameAverageLightLevel =
+                    static_cast<uint32_t>(std::lround(m_hdrCapabilities.edidMaxFall));
+        }
         createHdrMetadataBlob(m_device, metadata, &m_hdrMetadataBlob);
     }
     CF_INFO(cfDrm) << "HDR format for" << publicName()
@@ -489,6 +494,30 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
                           m_config.name.c_str(), m_scanout->maxOverlays(),
                           m_cursor ? "available" : "unavailable");
     return true;
+}
+
+void DrmOutput::setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall)
+{
+    m_hdrCapabilities.edidMinLuminance = minLuminance;
+    m_hdrCapabilities.edidMaxLuminance = maxLuminance;
+    m_hdrCapabilities.edidMaxFall = maxFall;
+    if (!m_hdrCapabilities.hasHdrMetadata || !m_device)
+        return;
+    uint32_t newBlob = 0;
+    HdrStaticMetadata metadata;
+    metadata.minLuminance = panelMinLuminance(m_hdrCapabilities);
+    metadata.maxLuminance = panelMaxLuminance(m_hdrCapabilities);
+    if (m_hdrCapabilities.edidMaxFall > 0.0f) {
+        metadata.maxFrameAverageLightLevel =
+                static_cast<uint32_t>(std::lround(m_hdrCapabilities.edidMaxFall));
+    }
+    if (!createHdrMetadataBlob(m_device, metadata, &newBlob))
+        return;
+    if (m_hdrMetadataBlob)
+        m_device->destroyPropertyBlob(m_hdrMetadataBlob);
+    m_hdrMetadataBlob = newBlob;
+    if (m_hdrState.active() && m_scanout)
+        m_scanout->setHdrOutput(true, m_hdrMetadataBlob);
 }
 
 void DrmOutput::setHdrVisible(bool visible)

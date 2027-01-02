@@ -205,11 +205,19 @@ public:
     // state has a short SDR dwell so an empty transitional frame cannot flash
     // the panel back to SDR.
     void setHdrVisible(bool visible);
+    void setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall = 0.0f);
     bool hdrActive() const { return m_hdrState.active(); }
+    bool hdrCapable() const { return !m_hdrRejected && isHdrCapable(m_hdrCapabilities, m_activeHdrFormat); }
     core::ColorDescription outputColorDescription(const core::ColorDescription &sdr) const
     {
         return hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat, m_hdrState.active(),
                                     sdr);
+    }
+    core::ColorDescription advertisedColorDescription(const core::ColorDescription &sdr) const
+    {
+        if (m_hdrRejected)
+            return sdr;
+        return advertisedHdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat, sdr);
     }
     HdrPixelFormat hdrPixelFormat() const { return m_activeHdrFormat; }
     uint32_t scanoutFormat() const { return m_scanoutFormat; }

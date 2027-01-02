@@ -31,12 +31,18 @@ struct HdrOutputCapabilities {
     uint32_t pqReferenceLuminance = 203;
     bool hasColorspace = false;
     bool hasHdrMetadata = false;
+    float edidMinLuminance = 0.0f;
+    float edidMaxLuminance = 0.0f;
+    float edidMaxFall = 0.0f;
 };
 
 uint32_t hdrPixelFormat(HdrPixelFormat format);
 HdrPixelFormat negotiateHdrPixelFormat(const HdrOutputCapabilities &capabilities);
 HdrPixelFormat activeHdrPixelFormat(uint32_t scanoutFormat,
                                     const HdrOutputCapabilities &capabilities);
+bool isHdrCapable(const HdrOutputCapabilities &capabilities, HdrPixelFormat activeFormat);
+float panelMinLuminance(const HdrOutputCapabilities &capabilities);
+float panelMaxLuminance(const HdrOutputCapabilities &capabilities);
 
 // Hysteresis is frame based so it is deterministic in both the compositor and
 // unit tests. A single HDR frame enables the mode, while three consecutive SDR
@@ -92,6 +98,12 @@ core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabil
                                             HdrPixelFormat activeFormat,
                                             bool active,
                                             const core::ColorDescription &sdrDescription);
+// Output capability description advertised to Wayland clients via
+// wp_color_management_output_v1 / surface_feedback_v1. Advertises HDR headroom
+// whenever the output is HDR-capable even while KMS stays in idle SDR mode.
+core::ColorDescription advertisedHdrOutputDescription(const HdrOutputCapabilities &capabilities,
+                                                      HdrPixelFormat activeFormat,
+                                                      const core::ColorDescription &sdrDescription);
 
 } // namespace cutefish::backend
 

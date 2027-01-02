@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,6 +12,22 @@
 #include "core/color_description.h"
 
 namespace cutefish::display {
+
+// Parsed CTA-861 HDR Static Metadata Data Block (Extended Tag 0x06).
+struct HdrEdidMetadata {
+    uint8_t eotfMask = 0;
+    uint8_t staticMetadataMask = 0;
+    std::optional<float> maxLuminance;
+    std::optional<float> maxFrameAverageLuminance;
+    std::optional<float> minLuminance;
+
+    bool supportsSdr() const { return (eotfMask & 0x01u) != 0; }
+    bool supportsPq() const { return (eotfMask & 0x04u) != 0; }
+    bool supportsHlg() const { return (eotfMask & 0x08u) != 0; }
+    bool supportsStaticType1() const { return (staticMetadataMask & 0x01u) != 0; }
+
+    friend bool operator==(const HdrEdidMetadata &, const HdrEdidMetadata &) = default;
+};
 
 // Empty when the block is missing, has no EDID header or fails its checksum.
 struct EdidInfo {
@@ -22,6 +39,7 @@ struct EdidInfo {
     std::string model;
     std::optional<core::ColorPrimaries> primaries;
     std::optional<float> gamma;
+    std::optional<HdrEdidMetadata> hdr;
 };
 
 EdidInfo parseEdid(std::string_view edid);
