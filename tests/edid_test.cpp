@@ -236,3 +236,19 @@ TEST(Edid, IgnoresInvalidCtaChecksumAndZeroedLuminances)
     EXPECT_FALSE(info.hdr->maxFrameAverageLuminance.has_value());
     EXPECT_FALSE(info.hdr->minLuminance.has_value());
 }
+
+TEST(Edid, ParsesCta861HdrBlockWhenDtdOffsetIsZero)
+{
+    // CTA-861 dtdOffset == 0 means no DTDs and data blocks run through byte 127.
+    std::string ext = ctaExtensionWithHdrBlock(0x05, 0x01, 106, 106, 161, true);
+    ext[2] = 0;
+    unsigned sum = 0;
+    for (size_t i = 0; i < 127; ++i)
+        sum += static_cast<unsigned char>(ext[i]);
+    ext[127] = static_cast<char>((256 - sum % 256) % 256);
+
+    const auto info = parseEdid(edid("NO DTD HDR") + ext);
+    ASSERT_TRUE(info.hdr.has_value());
+    ASSERT_TRUE(info.hdr->maxLuminance.has_value());
+    EXPECT_NEAR(*info.hdr->maxLuminance, 496.743f, 0.05f);
+}

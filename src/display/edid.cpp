@@ -70,15 +70,16 @@ std::optional<HdrEdidMetadata> parseCtaHdrMetadata(std::string_view edid)
         if (byteAt(block) != 0x02u) // CTA-861 Extension tag
             continue;
         const size_t dtdOffset = byteAt(block + 2);
-        if (dtdOffset <= 4 || dtdOffset > 127)
+        if ((dtdOffset > 0 && dtdOffset < 4) || dtdOffset > 127)
             continue;
+        const size_t dataEnd = dtdOffset == 0 ? 127 : dtdOffset;
 
         size_t pos = 4;
-        while (pos < dtdOffset) {
+        while (pos < dataEnd) {
             const uint8_t header = byteAt(block + pos);
             const uint8_t tagCode = (header >> 5) & 0x07u;
             const size_t length = header & 0x1fu;
-            if (pos + 1 + length > dtdOffset)
+            if (pos + 1 + length > dataEnd)
                 break;
 
             if (tagCode == 0x07u && length >= 3 && byteAt(block + pos + 1) == 0x06u) {

@@ -239,6 +239,8 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
                 drmOutput->setEdidHdrLuminance(edid.hdr->minLuminance.value_or(0.0f),
                                                edid.hdr->maxLuminance.value_or(0.0f),
                                                edid.hdr->maxFrameAverageLuminance.value_or(0.0f));
+            } else {
+                drmOutput->setEdidHdrLuminance(0.0f, 0.0f, 0.0f);
             }
         }
         const std::string route = backend && index < backend->allOutputs().size()
