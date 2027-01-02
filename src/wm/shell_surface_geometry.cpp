@@ -227,8 +227,12 @@ base::Size ShellSurface::configureBounds() const
     // A client clamping its size to the bounds would lift the desktop off the dock's strip.
     if (m_manager->shellMetadata(m_surface) || (m_window && m_window->isShellWindow()))
         return base::Size(0, 0);
-    if (m_pip && !m_window)
-        return m_manager->workAreaForOutput(m_initialOutput).size();
+    if (m_pip && !m_window) {
+        base::Rect workArea = m_manager->workAreaForOutput(m_initialOutput);
+        if (workArea.isEmpty())
+            workArea = m_manager->workAreaFor(nullptr);
+        return workArea.size();
+    }
     const Insets insets = normalFrameInsets();
     base::Rect workArea = m_window ? m_manager->workAreaFor(m_window)
                               : m_manager->placementWorkAreaForOutput(m_initialOutput);

@@ -33,7 +33,8 @@ bool isEdgeSurface(const Window *window)
 
 bool isWorkspaceWindow(const Window *window)
 {
-    return window->role() == WindowRole::Normal && !window->isPopup() && window->isVisible();
+    return window->role() == WindowRole::Normal && !window->isPopup()
+            && !window->isPictureInPicture() && window->isVisible();
 }
 
 bool isFullscreenOrOverFullscreen(const Window *window)

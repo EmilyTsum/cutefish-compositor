@@ -693,6 +693,8 @@ void pip_resize(wl_client*, wl_resource* resource, wl_resource* seat, uint32_t s
     ShellSurface* surface = pipSurface(resource);
     if (!surface)
         return;
+    if (edges == XX_PIP_V1_RESIZE_EDGE_NONE)
+        return;
     // The experimental protocol uses the xdg_toplevel edge values.
     const ResizeEdge edge = resizeEdgeFromXdg(edges);
     if (edge == ResizeEdge::None) {
