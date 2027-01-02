@@ -531,36 +531,58 @@ void DrmOutput::setEdidHdrLuminance(float minLuminance, float maxLuminance, floa
     refreshBacklightLuminance(true);
 }
 
-void DrmOutput::stopEdrHeadroomMonitoring()
+bool DrmOutput::SysfsMilliWatcher::start(const std::string &path, Callback callback)
 {
-    if (m_edrHeadroomWatch) {
-        if (auto *loop = core::mainLoop())
-            loop->unwatch(m_edrHeadroomWatch);
-        m_edrHeadroomWatch = 0;
+    stop();
+    fd.reset(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    if (!fd.isValid())
+        return false;
+    lastMilli = 0;
+    readValue(0, true, callback);
+    if (!fd.isValid())
+        return false;
+    if (auto *loop = core::mainLoop()) {
+        watch = loop->watch(fd.get(), EPOLLPRI | EPOLLERR, [this, callback](uint32_t events) {
+            readValue(events, false, callback);
+        });
     }
-    if (m_edrHeadroomFd >= 0) {
-        ::close(m_edrHeadroomFd);
-        m_edrHeadroomFd = -1;
-    }
+    return true;
 }
 
-void DrmOutput::stopEdrMaxHeadroomMonitoring()
+void DrmOutput::SysfsMilliWatcher::stop()
 {
-    if (m_edrMaxHeadroomWatch) {
+    if (watch) {
         if (auto *loop = core::mainLoop())
-            loop->unwatch(m_edrMaxHeadroomWatch);
-        m_edrMaxHeadroomWatch = 0;
+            loop->unwatch(watch);
+        watch = 0;
     }
-    if (m_edrMaxHeadroomFd >= 0) {
-        ::close(m_edrMaxHeadroomFd);
-        m_edrMaxHeadroomFd = -1;
+    fd.reset();
+}
+
+void DrmOutput::SysfsMilliWatcher::readValue(uint32_t events, bool initial, const Callback &callback)
+{
+    if (!fd.isValid())
+        return;
+    char buf[64] = {};
+    if (!(events & EPOLLHUP) && ::lseek(fd.get(), 0, SEEK_SET) >= 0
+        && ::read(fd.get(), buf, sizeof(buf) - 1) > 0) {
+        char *end = nullptr;
+        const long milli = std::strtol(buf, &end, 10);
+        if (end != buf && milli >= 0)
+            callback(milli, initial);
+        return;
     }
+
+    // Unwatching can release the event handler that owns the callback.
+    auto reset = callback;
+    stop();
+    reset(0, initial);
 }
 
 void DrmOutput::stopEdrSysfsMonitoring()
 {
-    stopEdrHeadroomMonitoring();
-    stopEdrMaxHeadroomMonitoring();
+    m_edrHeadroom.stop();
+    m_edrMaxHeadroom.stop();
 }
 
 void DrmOutput::initEdrSysfsMonitoring()
@@ -577,46 +599,17 @@ void DrmOutput::initEdrSysfsMonitoring()
             : std::filesystem::path("/sys/class/drm") / (cardName + "-" + m_config.name);
 
     if (!connectorDir.empty()) {
-        const auto candidate = connectorDir / "fp16_headroom_milli";
-        if (std::filesystem::exists(candidate, ec)) {
-            const int fd = ::open(candidate.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd >= 0) {
-                m_edrHeadroomFd = fd;
-                m_edrHeadroomMilli = 0;
-                onEdrHeadroomEvent(0, /*initial=*/true);
-                if (m_edrHeadroomFd >= 0) {
-                    if (auto *loop = core::mainLoop()) {
-                        m_edrHeadroomWatch =
-                                loop->watch(m_edrHeadroomFd, EPOLLPRI | EPOLLERR,
-                                            [this](uint32_t events) {
-                                                onEdrHeadroomEvent(events);
-                                            });
-                    }
-                    CF_INFO(cfDrm) << "Watching EDR headroom sysfs" << candidate.string()
-                                   << "for" << publicName();
-                }
-            }
+        const auto live = (connectorDir / "fp16_headroom_milli").string();
+        if (m_edrHeadroom.start(live, [this](long milli, bool initial) {
+                onEdrHeadroomEvent(milli, initial);
+            })) {
+            CF_INFO(cfDrm) << "Watching EDR headroom sysfs" << live << "for" << publicName();
         }
-
-        const auto maxCandidate = connectorDir / "fp16_max_headroom_milli";
-        if (std::filesystem::exists(maxCandidate, ec)) {
-            const int fd = ::open(maxCandidate.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd >= 0) {
-                m_edrMaxHeadroomFd = fd;
-                m_edrMaxHeadroomMilli = 0;
-                onEdrMaxHeadroomEvent(0, /*initial=*/true);
-                if (m_edrMaxHeadroomFd >= 0) {
-                    if (auto *loop = core::mainLoop()) {
-                        m_edrMaxHeadroomWatch =
-                                loop->watch(m_edrMaxHeadroomFd, EPOLLPRI | EPOLLERR,
-                                            [this](uint32_t events) {
-                                                onEdrMaxHeadroomEvent(events);
-                                            });
-                    }
-                    CF_INFO(cfDrm) << "Watching EDR max headroom sysfs" << maxCandidate.string()
-                                   << "for" << publicName();
-                }
-            }
+        const auto cap = (connectorDir / "fp16_max_headroom_milli").string();
+        if (m_edrMaxHeadroom.start(cap, [this](long milli, bool initial) {
+                onEdrMaxHeadroomEvent(milli, initial);
+            })) {
+            CF_INFO(cfDrm) << "Watching EDR max headroom sysfs" << cap << "for" << publicName();
         }
     }
 
@@ -661,100 +654,27 @@ void DrmOutput::initEdrSysfsMonitoring()
     }
 }
 
-void DrmOutput::onEdrHeadroomEvent(uint32_t events, bool initial)
+void DrmOutput::onEdrHeadroomEvent(long milli, bool initial)
 {
-    if (m_edrHeadroomFd < 0)
-        return;
-    const auto resetLiveHeadroom = [&] {
-        const bool hadLive = m_hdrCapabilities.liveHeadroom > 0.0f || m_edrHeadroomMilli != 0;
-        m_edrHeadroomMilli = 0;
-        m_hdrCapabilities.liveHeadroom = 0.0f;
-        if (hadLive && !initial && m_hdrState.active()) {
-            m_forceFrame = true;
-            scheduleFrame(Reason::Scene);
-        }
-    };
-    if ((events & EPOLLHUP) != 0) {
-        stopEdrHeadroomMonitoring();
-        resetLiveHeadroom();
-        return;
-    }
-    if (::lseek(m_edrHeadroomFd, 0, SEEK_SET) < 0) {
-        stopEdrHeadroomMonitoring();
-        resetLiveHeadroom();
-        return;
-    }
-    char buf[64] = {};
-    const ssize_t n = ::read(m_edrHeadroomFd, buf, sizeof(buf) - 1);
-    if (n <= 0) {
-        stopEdrHeadroomMonitoring();
-        resetLiveHeadroom();
-        return;
-    }
-    buf[n] = '\0';
-    char *end = nullptr;
-    const long milli = std::strtol(buf, &end, 10);
-    if (end == buf || milli < 0)
-        return;
-    if (milli == 0) {
-        resetLiveHeadroom();
-        refreshBacklightLuminance(false);
-        return;
-    }
-    if (milli != m_edrHeadroomMilli) {
-        m_edrHeadroomMilli = milli;
-        m_hdrCapabilities.liveHeadroom = std::max(1.0f, static_cast<float>(milli) / 1000.0f);
+    if (milli != m_edrHeadroom.lastMilli || (milli == 0 && m_hdrCapabilities.liveHeadroom > 0)) {
+        m_edrHeadroom.lastMilli = milli;
+        m_hdrCapabilities.liveHeadroom =
+                milli == 0 ? 0.0f : std::max(1.0f, static_cast<float>(milli) / 1000.0f);
         if (!initial && m_hdrState.active()) {
             m_forceFrame = true;
             scheduleFrame(Reason::Scene);
         }
     }
-    refreshBacklightLuminance(false);
+    if (m_edrHeadroom.fd.isValid())
+        refreshBacklightLuminance(false);
 }
 
-void DrmOutput::onEdrMaxHeadroomEvent(uint32_t events, bool initial)
+void DrmOutput::onEdrMaxHeadroomEvent(long milli, bool initial)
 {
-    if (m_edrMaxHeadroomFd < 0)
+    if (milli != 0 && milli < 1000)
         return;
-    const auto resetCapToUncapped = [&] {
-        const bool hadCap = m_hdrCapabilities.maxHeadroom > 0.0f || m_edrMaxHeadroomMilli != 0;
-        m_edrMaxHeadroomMilli = 0;
-        m_hdrCapabilities.maxHeadroom = 0.0f;
-        if (hadCap && !initial) {
-            m_lastAdvertisedColor = advertisedColorDescription(m_sdrOutputDescription);
-            hdrActiveChanged();
-        }
-    };
-    if ((events & EPOLLHUP) != 0) {
-        stopEdrMaxHeadroomMonitoring();
-        resetCapToUncapped();
-        return;
-    }
-    if (::lseek(m_edrMaxHeadroomFd, 0, SEEK_SET) < 0) {
-        stopEdrMaxHeadroomMonitoring();
-        resetCapToUncapped();
-        return;
-    }
-    char buf[64] = {};
-    const ssize_t n = ::read(m_edrMaxHeadroomFd, buf, sizeof(buf) - 1);
-    if (n <= 0) {
-        stopEdrMaxHeadroomMonitoring();
-        resetCapToUncapped();
-        return;
-    }
-    buf[n] = '\0';
-    char *end = nullptr;
-    const long milli = std::strtol(buf, &end, 10);
-    if (end == buf)
-        return;
-    if (milli == 0) {
-        resetCapToUncapped();
-        return;
-    }
-    if (milli < 1000)
-        return;
-    if (milli != m_edrMaxHeadroomMilli) {
-        m_edrMaxHeadroomMilli = milli;
+    if (milli != m_edrMaxHeadroom.lastMilli || (milli == 0 && m_hdrCapabilities.maxHeadroom > 0)) {
+        m_edrMaxHeadroom.lastMilli = milli;
         m_hdrCapabilities.maxHeadroom = static_cast<float>(milli) / 1000.0f;
         if (!initial) {
             // Policy cap changes bypass the 2% backlight debounce so clients
