@@ -37,9 +37,11 @@ public:
         size_t kept = 0;
     };
     Holding holding() const { return {m_scratch.size(), m_masks.size(), m_kept.size()}; }
-    bool keeps(uint64_t scope, uint64_t owner) const;
+    bool keeps(uint64_t scope, uint64_t owner,
+               const core::ColorDescription &outputColor) const;
     // Nothing when that draw starts from scratch.
-    std::optional<base::Rect> keptChange(uint64_t scope, uint64_t owner) const;
+    std::optional<base::Rect> keptChange(uint64_t scope, uint64_t owner,
+                                         const core::ColorDescription &outputColor) const;
     // The blurs of `kept` redraw what they kept, redone where their backdrop
     // changed, or made again in their textures when stale; the others'
     // results are dropped.
@@ -71,6 +73,7 @@ private:
 
     // The aura's heavier blur of a glass result, at a fraction of its size.
     struct Frost {
+        core::ColorDescription colorDescription;
         base::Size size;
         float sigma = 0;
         std::unique_ptr<Texture> wide;
@@ -107,6 +110,7 @@ private:
     struct Kept {
         uint64_t scope = 0;
         uint64_t owner = 0;
+        core::ColorDescription colorDescription;
         base::Rect coverage;
         base::Size reduced;
         base::Size allocated;
@@ -159,6 +163,7 @@ private:
     bool m_mayHoldUnshown = false;
     std::unique_ptr<Texture> m_opaque;
     Color m_opaqueColor;
+    core::ColorDescription m_opaqueColorDescription;
 };
 
 } // namespace cutefish::render

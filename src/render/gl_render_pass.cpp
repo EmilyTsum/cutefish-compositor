@@ -294,7 +294,9 @@ ui::Bitmap GlRenderPass::captureImage(Renderer &renderer, const OutputRenderCont
     ui::Bitmap image(size, ui::Bitmap::Format::Rgba8888Premultiplied);
     if (image.isNull())
         return {};
-    auto texture = captureTexture(renderer, context, size, paint);
+    auto srgbContext = context;
+    srgbContext.colorDescription = core::ColorDescription::srgb();
+    auto texture = captureTexture(renderer, srgbContext, size, paint, false);
     if (!texture)
         return {};
     Framebuffer framebuffer(texture->name());

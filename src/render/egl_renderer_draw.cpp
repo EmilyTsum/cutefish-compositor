@@ -20,7 +20,14 @@ namespace cutefish::render {
 
 void EglRenderer::clear(const Color &color)
 {
-    glClearColor(color.r, color.g, color.b, color.a);
+    if (color.r > 0 || color.g > 0 || color.b > 0) {
+        const auto conversion = core::ColorConversion::between(core::ColorDescription::srgb(),
+                                                               outputContext().colorDescription);
+        const auto rgb = conversion.apply(color.r, color.g, color.b);
+        glClearColor(rgb[0] * color.a, rgb[1] * color.a, rgb[2] * color.a, color.a);
+    } else {
+        glClearColor(0, 0, 0, color.a);
+    }
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
@@ -661,12 +668,13 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
 
 bool EglRenderer::keepsBackdrop(uint64_t scope, uint64_t owner) const
 {
-    return m_backdrop && m_backdrop->keeps(scope, owner);
+    return m_backdrop && m_backdrop->keeps(scope, owner, outputContext().colorDescription);
 }
 
 std::optional<base::Rect> EglRenderer::keptBackdropChange(uint64_t scope, uint64_t owner) const
 {
-    return m_backdrop ? m_backdrop->keptChange(scope, owner) : std::nullopt;
+    return m_backdrop ? m_backdrop->keptChange(scope, owner, outputContext().colorDescription)
+                      : std::nullopt;
 }
 
 void EglRenderer::beginBackdropPass(uint64_t scope, const std::vector<KeptBackdrop> &kept)

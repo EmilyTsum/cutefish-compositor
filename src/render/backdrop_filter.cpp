@@ -123,19 +123,21 @@ bool BackdropFilter::isUnshown(const Users &users) const
     });
 }
 
-bool BackdropFilter::keeps(uint64_t scope, uint64_t owner) const
+bool BackdropFilter::keeps(uint64_t scope, uint64_t owner,
+                           const core::ColorDescription &outputColor) const
 {
     return std::any_of(m_kept.begin(), m_kept.end(), [&](const Kept &entry) {
         return entry.scope == scope && entry.owner == owner && entry.result
-                && entry.changed.isEmpty();
+                && entry.colorDescription.effectivelyEquals(outputColor) && entry.changed.isEmpty();
     });
 }
 
-std::optional<base::Rect> BackdropFilter::keptChange(uint64_t scope, uint64_t owner) const
+std::optional<base::Rect> BackdropFilter::keptChange(uint64_t scope, uint64_t owner,
+                                                     const core::ColorDescription &outputColor) const
 {
     for (const Kept &entry : m_kept) {
         if (entry.scope == scope && entry.owner == owner && entry.result && !entry.drawn
-            && !entry.coverage.isEmpty())
+            && entry.colorDescription.effectivelyEquals(outputColor) && !entry.coverage.isEmpty())
             return entry.changed;
     }
     return std::nullopt;
@@ -460,6 +462,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     coverage.moveTop(std::clamp(coverage.top(), output.top(),
                                 std::max(output.top(), output.bottom() - coverage.height())));
     coverage = coverage.intersected(output);
+    const auto outputColor = renderer.outputContext().colorDescription;
     const std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
     // Wide enough that the glass's sampling margin stays inside it.
     const base::Size reduced = opaque
@@ -503,7 +506,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         }
     }
     const bool reused = kept && kept->result && kept->coverage == coverage
-            && kept->reduced == reduced && kept->sigma == sigma;
+            && kept->reduced == reduced && kept->sigma == sigma
+            && kept->colorDescription.effectivelyEquals(outputColor);
     const float maxScaledSigma = sigma
             * std::max(float(reduced.width()) / coverage.width(),
                        float(reduced.height()) / coverage.height());
@@ -554,17 +558,16 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     } restoreClips {clips, std::exchange(clips, {})};
 
     std::unique_ptr<Texture> &result = opaque ? m_opaque : kept ? kept->result : textures->result;
-    if (opaque && (!m_opaque || m_opaqueColor != *opaque)) {
-        const uint8_t texel[4] = {uint8_t(std::lround(std::clamp(opaque->r, 0.0f, 1.0f) * 255)),
-                                  uint8_t(std::lround(std::clamp(opaque->g, 0.0f, 1.0f) * 255)),
-                                  uint8_t(std::lround(std::clamp(opaque->b, 0.0f, 1.0f) * 255)), 255};
-        std::vector<uint8_t> pixels(size_t(kOpaqueSide) * kOpaqueSide * 4);
-        for (size_t i = 0; i < pixels.size(); i += 4)
-            std::copy(texel, texel + 4, pixels.begin() + i);
-        m_opaque = renderer.createTexture(reduced, pixels.data());
-        if (!m_opaque)
+    if (opaque && (!m_opaque || m_opaqueColor != *opaque
+                   || !m_opaqueColorDescription.effectivelyEquals(outputColor))) {
+        if (!renderer.renderToTexture(m_opaque, reducedBounds, [&] {
+                renderer.clear({opaque->r, opaque->g, opaque->b, 1.0f});
+            })) {
+            m_opaque.reset();
             return;
+        }
         m_opaqueColor = *opaque;
+        m_opaqueColorDescription = outputColor;
     }
     // A redo reads the captured texels the kernel reaches past what it writes,
     // across and down, the horizontal pass covering the rows the vertical reads.
@@ -621,7 +624,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         const int factor = std::max(2, int(std::ceil(texelSigma / 6)));
         const base::Size size(std::max(1, (reduced.width() + factor - 1) / factor),
                               std::max(1, (reduced.height() + factor - 1) / factor));
-        if (!fresh && frost.result && frost.size == size && frost.sigma == texelSigma)
+        if (!fresh && frost.result && frost.size == size && frost.sigma == texelSigma
+            && frost.colorDescription.effectivelyEquals(outputColor))
             return frost.result.get();
         frost.size = base::Size();
         const float prefilter = factor / 2.0f;
@@ -652,6 +656,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             return nullptr;
         frost.size = size;
         frost.sigma = texelSigma;
+        frost.colorDescription = outputColor;
         return frost.result.get();
     };
     if (redoing) {
@@ -674,6 +679,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             kept->reduced = reduced;
             kept->allocated = allocated;
             kept->sigma = sigma;
+            kept->colorDescription = outputColor;
         }
     }
     if (kept)
@@ -706,8 +712,9 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     if (!glass.enabled) {
         glUniform1i(program.uniform("uAuraCount"), 0);
         glUniform1f(program.uniform("uAuraSpread"), 0);
-        const auto conversion = core::ColorConversion::between(core::ColorDescription::srgb(),
-                                                               renderer.outputContext().colorDescription);
+        const bool linear = outputColor.transferFunction == core::TransferFunction::Linear;
+        glUniform1f(program.uniform("uLinearOutput"), linear ? 1.0f : 0.0f);
+        const auto conversion = core::ColorConversion::between(core::ColorDescription::srgb(), outputColor);
         // The mask composites a premultiplied tint but takes a straight fill color.
         const auto &tint = glass.fillTint;
         const float a = tint[3];
@@ -716,7 +723,9 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         glUniform4f(program.uniform("uFillTint"), rgb[0] * a, rgb[1] * a, rgb[2] * a, a);
         glUniform1f(program.uniform("uFillMode"), float(glass.fillMode));
         const auto &fill = glass.fillColor;
-        const auto color = conversion.apply(fill[0], fill[1], fill[2]);
+        const auto color = linear && glass.fillMode > 0
+                ? std::array<float, 3>{fill[0], fill[1], fill[2]}
+                : conversion.apply(fill[0], fill[1], fill[2]);
         glUniform4f(program.uniform("uFillColor"), color[0], color[1], color[2], fill[3]);
     } else {
         applyGlassMaterial(renderer, program, glass, coverage.size(), scale);
@@ -807,8 +816,12 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                 glUniform1f(m_blurMaskProgram.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
                 glUniform1f(m_blurMaskProgram.uniform("uHasShape"), 0);
                 const float ta = std::clamp(glass.auraTint[3], 0.0f, 1.0f);
-                glUniform4f(m_blurMaskProgram.uniform("uFillTint"), glass.auraTint[0] * ta,
-                            glass.auraTint[1] * ta, glass.auraTint[2] * ta, ta);
+                const auto conversion = core::ColorConversion::between(core::ColorDescription::srgb(),
+                                                                       outputColor);
+                const auto &tint = glass.auraTint;
+                const auto rgb = conversion.apply(tint[0], tint[1], tint[2]);
+                glUniform4f(m_blurMaskProgram.uniform("uFillTint"), rgb[0] * ta, rgb[1] * ta,
+                            rgb[2] * ta, ta);
                 glUniform1f(m_blurMaskProgram.uniform("uFillMode"), 0);
                 glUniform4f(m_blurMaskProgram.uniform("uFillColor"), 0, 0, 0, 0);
                 glUniform1i(m_blurMaskProgram.uniform("uAuraCount"), auraCount);
