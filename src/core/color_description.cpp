@@ -385,10 +385,11 @@ std::array<float, 3> ColorConversion::apply(float r, float g, float b) const
 
     const float sourceHeadroom = std::max(sourceMaxLuminance / sourceReferenceLuminance, 1.0f);
     const float targetHeadroom = std::max(targetMaxLuminance / targetReferenceLuminance, 1.0f);
-    const bool needsToneMap = sourceTf == TransferFunction::Linear
-            || sourceTf == TransferFunction::St2084Pq
+    const bool sourceIsHdr = sourceTf == TransferFunction::St2084Pq
             || sourceTf == TransferFunction::Hlg
-            || sourceHeadroom > targetHeadroom + 1e-4f;
+            || (sourceTf == TransferFunction::Linear && sourceHeadroom > 1.0f + 1e-4f);
+    const bool needsToneMap = sourceIsHdr || sourceHeadroom > targetHeadroom + 1e-4f
+            || (sourceTf == TransferFunction::Linear && targetTf != TransferFunction::Linear);
 
     float mappedR = linearR;
     float mappedG = linearG;
