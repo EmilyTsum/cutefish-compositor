@@ -229,7 +229,7 @@ bool WindowAnimation::hasCurrentTexture(const render::Renderer &renderer,
         || !textureReusable(coverage, outputViewport(renderer, *this), renderer.rasterScale())
         || (m_textureBlurSuppressed != blurSuppressed && hasBackgroundBlurs()))
         return false;
-    return !m_textureDamage.hasDamage(*this, coverage, renderer.rasterScale());
+    return !m_textureDamage.peekDamage(*this, coverage, renderer.rasterScale());
 }
 
 bool WindowAnimation::textureIsCurrent(render::Renderer &renderer, const base::Rect &coverage,
