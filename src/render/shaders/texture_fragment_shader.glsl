@@ -104,9 +104,12 @@ vec3 toneMap(vec3 c) {
     if (!needsToneMap)
         return c;
     float peakChannel = max(max(c.r, c.g), max(c.b, 0.0));
-    float knee = (uSrcTf == 2 && uDstTf == 2 && srcHeadroom <= headroom * 1.02)
-            ? 0.95 * headroom
-            : max(0.8 * headroom, min(0.95, 0.95 * headroom));
+    float defaultKnee = max(0.8 * headroom, min(0.95, 0.95 * headroom));
+    float tightKnee = 0.95 * headroom;
+    float t = (uSrcTf == 2 && uDstTf == 2)
+            ? clamp((srcHeadroom / headroom - 1.02) / 0.33, 0.0, 1.0)
+            : 1.0;
+    float knee = mix(tightKnee, defaultKnee, t);
     if (peakChannel <= knee)
         return c;
     float span = max(headroom - knee, 1e-5);
