@@ -2255,7 +2255,7 @@ TEST(WindowAnimation, DirectPresentedSetsAndRestoresSurfaceSourceColorDescriptio
         }
 
         void drawTextureMappedRects(render::Texture *texture,
-                                    const std::vector<render::MappedTextureRect> &rects,
+                                    const std::vector<render::Renderer::MappedRect> &rects,
                                     float alpha) override
         {
             drawnSourceColors.push_back(sourceColorDescription);

@@ -478,7 +478,8 @@ void WindowAnimation::drawDirectPresented(render::Renderer &renderer,
                     const auto tf = surface->colorDescription().transferFunction;
                     if (downscaled
                         && (tf == core::TransferFunction::Srgb
-                            || tf == core::TransferFunction::Gamma22))
+                            || tf == core::TransferFunction::Gamma22
+                            || tf == core::TransferFunction::Linear))
                         renderer.enableTrilinearFiltering(surface->texture());
                     struct RestoreSourceColor {
                         render::Renderer &renderer;
