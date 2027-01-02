@@ -185,6 +185,8 @@ void WindowAnimation::finish()
     m_holding = false;
     m_firstFrame = false;
     m_boundsContentReady = true;
+    m_textureReusable = false;
+    m_directBackdrop = false;
     m_oldTexture.reset();
     m_landingTexture.reset();
     m_snapshot = nullptr;
@@ -404,13 +406,14 @@ bool WindowAnimation::morphsExterior() const
 double WindowAnimation::morphedRadius(const Sample &sample) const
 {
     const double from = m_oldVisual.shape.radius;
-    return from + (m_visual.shape.radius - from) * accel20Decel60(sample.progress);
+    const double eased = m_externalSample ? sample.progress : accel20Decel60(sample.progress);
+    return from + (m_visual.shape.radius - from) * eased;
 }
 
 void WindowAnimation::drawExteriorMorph(render::Renderer &renderer, const Sample &value,
                                         float blend) const
 {
-    const float progress = accel20Decel60(value.progress);
+    const float progress = m_externalSample ? float(value.progress) : float(accel20Decel60(value.progress));
     const bool oldExterior = m_oldVisual.drawOutline;
     const bool newExterior = m_visual.drawOutline;
     render::RoundedShape body = transformedShape(m_visual.shape, m_textureBounds, value);

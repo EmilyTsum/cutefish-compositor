@@ -200,7 +200,10 @@ public:
                         Style style = Style::Window);
 
 private:
-    bool animating() const { return m_running || m_holding || m_firstFrame || m_closing; }
+    bool animating() const
+    {
+        return m_running || m_holding || m_firstFrame || m_closing || m_external;
+    }
     bool presentedScaled() const { return m_scaleFrom != 1 || m_scaleTo != 1; }
     void changed() const;
     Sample current() const;
