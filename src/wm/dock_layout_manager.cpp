@@ -504,19 +504,25 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
-    if (dock->role() == WindowRole::Panel)
-        hidden = hidden || m_overviewProgress > 0;
+    const double overview = std::clamp(m_overviewProgress, 0.0, 1.0);
+    if (dock->role() == WindowRole::Panel) {
+        hidden = hidden || overview >= 1.0;
+        dock->setOpacity(float(1.0 - overview));
+    }
     dock->setPresentationOffset(offset);
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
     dock->setPresentationHidden(hidden);
     if (Window *pushed = m_manager->windowById(entry.pushed)) {
         const int reach = entry.parked ? 0
                 : std::max(0, dock->bounds().bottom() + offset.y() - pushed->bounds().top());
-        // The pushed window eases back with the overview though the bar is already gone.
-        pushed->setPresentationOffset(base::Point(0, int(std::lround(reach * (1 - m_overviewProgress)))));
+        // The pushed window eases back with the overview as the bar fades out.
+        pushed->setPresentationOffset(base::Point(0, int(std::lround(reach * (1 - overview)))));
     }
-    if (scene::Node *node = dock->node())
-        node->setEventTargetingBlocked(entry.autoHide == DockAutoHideState::Hidden);
+    if (scene::Node *node = dock->node()) {
+        const bool blocked = entry.autoHide == DockAutoHideState::Hidden
+                || (dock->role() == WindowRole::Panel && overview > 0);
+        node->setEventTargetingBlocked(blocked);
+    }
 }
 
 void DockLayoutManager::advance(double frameTimeMs)

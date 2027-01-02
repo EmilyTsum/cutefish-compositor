@@ -350,7 +350,7 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
-TEST_F(OverviewTest, ThePanelsGoAtOnceAsItComesIn)
+TEST_F(OverviewTest, ThePanelsFadeOutProgressivelyAsItComesIn)
 {
     DockLayoutManager layout {&manager};
     Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
@@ -360,15 +360,27 @@ TEST_F(OverviewTest, ThePanelsGoAtOnceAsItComesIn)
     layout.advance(double(now));
     layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
     ASSERT_EQ(base::Point(), panel->presentationOffset());
+    const auto opacity = [panel] {
+        return dynamic_cast<const scene::WindowAnimation *>(panel->node())->opacity();
+    };
+    EXPECT_FLOAT_EQ(1.f, opacity());
+    EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_FALSE(panel->node()->isEventTargetingBlocked());
 
     ASSERT_TRUE(overview->enter());
     paint();
     layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
     EXPECT_EQ(base::Point(), panel->presentationOffset());
-    EXPECT_TRUE(panel->isPresentationHidden());
+    EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_LT(opacity(), 1.f);
+    EXPECT_GT(opacity(), 0.f);
+    EXPECT_TRUE(panel->node()->isEventTargetingBlocked());
+
     settle();
     layout.advance(double(now));
     EXPECT_TRUE(panel->isPresentationHidden());
+    EXPECT_FLOAT_EQ(0.f, opacity());
+    EXPECT_TRUE(panel->node()->isEventTargetingBlocked());
     EXPECT_EQ(kOutput.top(), overview->bars().front().bounds.top());
     const base::Rect work = manager.outputAreas().front().workArea;
     EXPECT_EQ(std::round((work.top() + OverviewController::kBarPadding) / 2.0),
@@ -379,6 +391,8 @@ TEST_F(OverviewTest, ThePanelsGoAtOnceAsItComesIn)
     settle();
     layout.advance(double(now));
     EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_FLOAT_EQ(1.f, opacity());
+    EXPECT_FALSE(panel->node()->isEventTargetingBlocked());
 }
 
 TEST_F(OverviewTest, TheWindowsKeepOneMarginUnderTheBarAndOverTheWorkAreasEnd)
