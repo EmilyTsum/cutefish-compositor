@@ -393,4 +393,68 @@ TEST(HdrOutput, AdvertisedColorUpdateDetectsPinnedRatioBrightnessChanges)
     EXPECT_TRUE(backend::shouldUpdateAdvertisedColor(at497, at496));
 }
 
+TEST(HdrOutput, BuildHdrStaticMetadataUsesEdidPrimariesOrBt2020Fallback)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.edidMinLuminance = 1.98f;
+    caps.edidMaxLuminance = 497.0f;
+    caps.edidMaxFall = 400.0f;
+
+    // Without EDID primaries, falls back to BT.2020.
+    const auto fallback = backend::buildHdrStaticMetadata(caps);
+    EXPECT_EQ(fallback.primaries, core::ColorPrimaries::bt2020());
+    EXPECT_FLOAT_EQ(fallback.maxLuminance, 497.0f);
+    EXPECT_FLOAT_EQ(fallback.minLuminance, 1.98f);
+    EXPECT_EQ(fallback.maxContentLightLevel, 0u);
+    EXPECT_EQ(fallback.maxFrameAverageLightLevel, 400u);
+
+    // Invalid (degenerate) EDID primaries also fall back to BT.2020.
+    caps.edidPrimaries = core::ColorPrimaries {};
+    const auto invalidFallback = backend::buildHdrStaticMetadata(caps);
+    EXPECT_EQ(invalidFallback.primaries, core::ColorPrimaries::bt2020());
+
+    // With valid EDID panel primaries (e.g. Display P3), uses them in HDR_OUTPUT_METADATA.
+    const auto p3 = core::ColorPrimaries::displayP3();
+    caps.edidPrimaries = p3;
+    const auto withEdid = backend::buildHdrStaticMetadata(caps);
+    EXPECT_EQ(withEdid.primaries, p3);
+}
+
+TEST(HdrOutput, EdidHdrBlockWithoutPqDisablesHdrWhileMissingBlockKeepsKmsFallback)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.primaryFormats = {{DRM_FORMAT_ABGR16161616F, {}}};
+    caps.eglFp16 = true;
+    caps.fp16LinearInPq = true;
+    caps.pqReferenceLuminance = 100;
+    caps.hasColorspace = true;
+    caps.hasHdrMetadata = true;
+    caps.edidMaxLuminance = 497.0f;
+
+    const auto sdr = core::ColorDescription::displayP3();
+    const auto format = backend::HdrPixelFormat::ExtendedLinearFp16;
+
+    // No EDID HDR block present: preserve KMS-based HDR capability.
+    caps.edidHasHdrBlock = false;
+    caps.edidSupportsPq = false;
+    EXPECT_TRUE(backend::isHdrCapable(caps, format));
+    EXPECT_EQ(backend::advertisedHdrOutputDescription(caps, format, sdr).transferFunction,
+              core::TransferFunction::Linear);
+
+    // EDID HDR static metadata block explicitly present without PQ EOTF: block PQ HDR.
+    caps.edidHasHdrBlock = true;
+    caps.edidSupportsPq = false;
+    EXPECT_FALSE(backend::isHdrCapable(caps, format));
+    EXPECT_EQ(backend::advertisedHdrOutputDescription(caps, format, sdr), sdr);
+    EXPECT_EQ(backend::hdrOutputDescription(caps, format, true, sdr), sdr);
+
+    // EDID HDR static metadata block present with PQ EOTF: allow HDR.
+    caps.edidSupportsPq = true;
+    EXPECT_TRUE(backend::isHdrCapable(caps, format));
+    EXPECT_EQ(backend::advertisedHdrOutputDescription(caps, format, sdr).transferFunction,
+              core::TransferFunction::Linear);
+    EXPECT_EQ(backend::hdrOutputDescription(caps, format, true, sdr).transferFunction,
+              core::TransferFunction::Linear);
+}
+
 } // namespace cutefish

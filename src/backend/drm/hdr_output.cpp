@@ -71,8 +71,12 @@ HdrPixelFormat activeHdrPixelFormat(uint32_t scanoutFormat,
 
 bool isHdrCapable(const HdrOutputCapabilities &capabilities, HdrPixelFormat activeFormat)
 {
-    return capabilities.hasColorspace && capabilities.hasHdrMetadata
-            && activeFormat != HdrPixelFormat::Sdr;
+    if (!capabilities.hasColorspace || !capabilities.hasHdrMetadata
+        || activeFormat == HdrPixelFormat::Sdr)
+        return false;
+    if (capabilities.edidHasHdrBlock && !capabilities.edidSupportsPq)
+        return false;
+    return true;
 }
 
 float panelMinLuminance(const HdrOutputCapabilities &capabilities)
@@ -142,6 +146,20 @@ bool HdrOutputState::update(bool visibleHdr)
     return old != m_active;
 }
 
+HdrStaticMetadata buildHdrStaticMetadata(const HdrOutputCapabilities &capabilities)
+{
+    HdrStaticMetadata metadata;
+    if (capabilities.edidPrimaries && capabilities.edidPrimaries->isValid())
+        metadata.primaries = *capabilities.edidPrimaries;
+    metadata.minLuminance = panelMinLuminance(capabilities);
+    metadata.maxLuminance = panelMaxLuminance(capabilities);
+    if (capabilities.edidMaxFall > 0.0f) {
+        metadata.maxFrameAverageLightLevel =
+                static_cast<uint32_t>(std::lround(capabilities.edidMaxFall));
+    }
+    return metadata;
+}
+
 bool createHdrMetadataBlob(DrmDeviceApi *device, const HdrStaticMetadata &metadata,
                            uint32_t *blobId)
 {
@@ -195,7 +213,7 @@ core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabil
                                             bool active,
                                             const core::ColorDescription &sdrDescription)
 {
-    if (!active)
+    if (!active || (capabilities.edidHasHdrBlock && !capabilities.edidSupportsPq))
         return sdrDescription;
     core::ColorDescription description = sdrDescription;
     description.primaries = core::ColorPrimaries::bt2020();

@@ -156,6 +156,26 @@ bool DisplayRuntime::visibleHdrContent(const scene::Node *node, const base::Rect
     return false;
 }
 
+void DisplayRuntime::syncOutputHdrColor(compositor::Output &model,
+                                        const backend::DrmOutput &output,
+                                        compositor::Compositor &compositor)
+{
+    const auto &baseOutputColor = model.baseColorDescription;
+    model.colorDescription = output.outputColorDescription(baseOutputColor);
+    const auto nextAdvertised = output.advertisedColorDescription(baseOutputColor);
+    if (!model.advertisedColorDescription.effectivelyEquals(nextAdvertised)) {
+        model.advertisedColorDescription = nextAdvertised;
+        auto views = compositor.outputViews();
+        for (auto &view : views) {
+            if (view.id == model.displayId) {
+                view.colorDescription = model.advertisedColorDescription;
+                break;
+            }
+        }
+        compositor.setOutputViews(std::move(views));
+    }
+}
+
 DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nativeBackend,
                                std::vector<compositor::Output *> models,
                                std::vector<wl_global *> &globals, wl_global *&primaryGlobal,
@@ -241,7 +261,7 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
 {
     std::vector<cutefish::display::DisplaySnapshot> physicalDisplays;
     for (size_t index = 0; index < models.size(); ++index) {
-        const auto *model = models[index];
+        auto *model = models[index];
         auto *nativeBackend = backend && index < backend->allOutputs().size()
                 ? backend->allOutputs()[index]->backend()
                 : nullptr;
@@ -301,12 +321,16 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
             edid = parseEdid(drmOutput->edid());
             physical.edidKey = edid.key;
             physical.colorDescription = colorDescriptionFromEdid(edid);
+            model->baseColorDescription = physical.colorDescription;
             if (edid.hdr) {
                 drmOutput->setEdidHdrLuminance(edid.hdr->minLuminance.value_or(0.0f),
                                                edid.hdr->maxLuminance.value_or(0.0f),
-                                               edid.hdr->maxFrameAverageLuminance.value_or(0.0f));
+                                               edid.hdr->maxFrameAverageLuminance.value_or(0.0f),
+                                               /*hasHdrBlock=*/true, edid.hdr->supportsPq(),
+                                               edid.primaries);
             } else {
-                drmOutput->setEdidHdrLuminance(0.0f, 0.0f, 0.0f);
+                drmOutput->setEdidHdrLuminance(0.0f, 0.0f, 0.0f, /*hasHdrBlock=*/false,
+                                               /*supportsPq=*/false, edid.primaries);
             }
         }
         const std::string route = backend && index < backend->allOutputs().size()
@@ -368,6 +392,7 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
         for (const auto &physical : physicalDisplays) {
             if (physical.connectorName == model->name) {
                 model->displayId = physical.sessionId.value();
+                model->baseColorDescription = physical.colorDescription;
                 model->colorDescription = drmOutput
                         ? drmOutput->outputColorDescription(physical.colorDescription)
                         : physical.colorDescription;
@@ -754,23 +779,9 @@ void DisplayRuntime::bindFrames()
         output->setSecureContentCheck([this](double frameTime) {
             return !secureContentSettled || secureContentSettled(frameTime);
         });
-        const core::ColorDescription baseOutputColor = model->colorDescription;
         binding.subscriptions.push_back(
-                output->hdrActiveChanged.connect([this, model, output, baseOutputColor] {
-                    model->colorDescription = output->outputColorDescription(baseOutputColor);
-                    const auto nextAdvertised =
-                            output->advertisedColorDescription(baseOutputColor);
-                    if (!model->advertisedColorDescription.effectivelyEquals(nextAdvertised)) {
-                        model->advertisedColorDescription = nextAdvertised;
-                        auto views = compositor.outputViews();
-                        for (auto &view : views) {
-                            if (view.id == model->displayId) {
-                                view.colorDescription = model->advertisedColorDescription;
-                                break;
-                            }
-                        }
-                        compositor.setOutputViews(std::move(views));
-                    }
+                output->hdrActiveChanged.connect([this, model, output] {
+                    syncOutputHdrColor(*model, *output, compositor);
                     cursor.refresh();
                 }));
         output->setKeepCarriedFrame(startupCoverPending);
@@ -1313,6 +1324,7 @@ void DisplayRuntime::publish()
                 auto *drmOutput = (backend && index < int(backend->allOutputs().size()))
                         ? backend->allOutputs()[index]
                         : nullptr;
+                model->baseColorDescription = physical.colorDescription;
                 model->colorDescription = drmOutput
                         ? drmOutput->outputColorDescription(physical.colorDescription)
                         : physical.colorDescription;

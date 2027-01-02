@@ -205,7 +205,9 @@ public:
     // state has a short SDR dwell so an empty transitional frame cannot flash
     // the panel back to SDR.
     void setHdrVisible(bool visible);
-    void setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall = 0.0f);
+    void setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall = 0.0f,
+                             bool hasHdrBlock = false, bool supportsPq = false,
+                             std::optional<core::ColorPrimaries> primaries = std::nullopt);
     bool hdrActive() const { return m_hdrState.active(); }
     HdrPixelFormat advertisedHdrFormat() const
     {
@@ -347,11 +349,12 @@ private:
     void onFlipTimeout();
     // The kernel keeps the event's address as its cookie, so it must outlive
     // this output.
+    void initHdrCapabilities();
     void initEdrSysfsMonitoring();
     void stopEdrSysfsMonitoring();
     void stopEdrHeadroomMonitoring();
     void stopEdrMaxHeadroomMonitoring();
-    void onEdrHeadroomEvent(uint32_t events = 0);
+    void onEdrHeadroomEvent(uint32_t events = 0, bool initial = false);
     void onEdrMaxHeadroomEvent(uint32_t events = 0, bool initial = false);
     void refreshBacklightLuminance(bool force);
     void retireEvent(std::unique_ptr<FlipEvent> event);
