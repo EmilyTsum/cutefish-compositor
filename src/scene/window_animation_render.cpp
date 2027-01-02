@@ -416,8 +416,33 @@ bool WindowAnimation::beginExternalTransition(render::Renderer &renderer)
     // Direct scanout and live blur can leave the texture cache empty or stale.
     // Force a snapshot while the source geometry and visual are still intact.
     const Sample shown = m_running ? m_presented : Sample {absoluteGeometry(), 1, 0};
-    if (!m_texture || (!m_running && !m_textureReusable))
-        renderPresented(renderer, {absoluteGeometry()});
+    const bool needsSnapshot = !m_texture
+            || (!m_running
+                && (!m_textureReusable || m_directBackdrop
+                    || (m_textureBlurSuppressed && !renderer.suppressBackgroundBlur
+                        && hasBackgroundBlurs())));
+    if (needsSnapshot) {
+        for (const Node *child : children()) {
+            if (const auto *visual = dynamic_cast<const WindowVisualNode *>(child))
+                m_visual = visual->state();
+        }
+        const base::Rect coverage = textureCoverage();
+        const uint64_t backdropScope = renderer.backdropScope;
+        if (!renderer.renderToTexture(m_texture, coverage, {}, [&] {
+                renderer.backdropScope = backdropScope;
+                const bool suppressed = renderer.suppressWindowOutlines;
+                const bool revealed = renderer.revealHiddenSurfaces;
+                renderer.suppressWindowOutlines = true;
+                renderer.revealHiddenSurfaces = false;
+                renderSubtree(renderer);
+                renderer.revealHiddenSurfaces = revealed;
+                renderer.suppressWindowOutlines = suppressed;
+            }))
+            return false;
+        m_texture->label = "window snapshot";
+        m_coverage = coverage;
+        m_textureBounds = absoluteGeometry();
+    }
     if (!m_texture)
         return false;
     finish();

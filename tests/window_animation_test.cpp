@@ -780,6 +780,22 @@ TEST_F(BlurredSnapshot, IsKeptWhileNothingItsBlurReadsIsDrawnAgain)
     EXPECT_EQ(renderer.lastRepaint, sampled);
 }
 
+TEST_F(BlurredSnapshot, ExternalTransitionRefreshesLiveBlurBackdrop)
+{
+    const int blursBefore = renderer.blurs;
+    // Backdrop change switches the settled window to direct live-blur rendering,
+    // leaving the cached snapshot with a stale backdrop.
+    renderer.repainted = base::Rect(160, 110, 10, 10);
+    scene.render(renderer);
+    ASSERT_EQ(renderer.captures, captures);
+    ASSERT_EQ(renderer.blurs, blursBefore + 1);
+
+    renderer.repainted.reset();
+    ASSERT_TRUE(window->beginExternalTransition(renderer));
+    EXPECT_EQ(renderer.captures, captures + 1);
+    EXPECT_EQ(renderer.blurs, blursBefore + 2);
+}
+
 TEST_F(BlurredSnapshot, OpaqueBackdropKeepsSnapshotThroughUnderlyingRepaints)
 {
     render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
