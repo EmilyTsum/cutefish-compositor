@@ -8,6 +8,7 @@
 #include <set>
 #include <wayland-server-core.h>
 
+#include "backend/drm/drm_output.h"
 #include "base/file.h"
 #include "base/geometry.h"
 #include "base/json.h"
@@ -1443,4 +1444,34 @@ TEST(DisplayRuntimeHdrVisibility, DetectsHdrSurfaceInsideOverviewAndDeskBar)
     item.to = base::RectF(200, 200, 400, 300);
     overview->setItems({item}, false);
     EXPECT_TRUE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+}
+
+TEST(DisplayRuntimeHdrColor, SyncOutputHdrColorUsesUpdatedBaseColorDescription)
+{
+    scene::Scene scene;
+    compositor::Compositor compositor(scene.root());
+
+    compositor::Output model;
+    model.displayId = "display-1";
+    model.name = "eDP-1";
+    model.baseColorDescription = core::ColorDescription::srgb();
+    model.colorDescription = core::ColorDescription::srgb();
+    model.advertisedColorDescription = core::ColorDescription::srgb();
+    compositor.setOutputViews({{model.displayId, base::Rect(0, 0, 1920, 1080),
+                                *compositor::OutputScale::fromNumerator(120), model.name,
+                                model.advertisedColorDescription}});
+
+    backend::DrmOutput output(static_cast<backend::DrmDeviceApi *>(nullptr),
+                              backend::DrmOutput::Config {}, [] { return true; }, true);
+
+    // Simulate an EDID refresh updating the SDR base color after initial bind.
+    const auto refreshedBase = core::ColorDescription::displayP3();
+    model.baseColorDescription = refreshedBase;
+
+    display::DisplayRuntime::syncOutputHdrColor(model, output, compositor);
+
+    EXPECT_EQ(model.colorDescription, refreshedBase);
+    EXPECT_EQ(model.advertisedColorDescription, refreshedBase);
+    ASSERT_EQ(compositor.outputViews().size(), 1u);
+    EXPECT_EQ(compositor.outputViews().front().colorDescription, refreshedBase);
 }

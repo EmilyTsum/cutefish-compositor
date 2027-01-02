@@ -64,6 +64,8 @@ struct Output {
     base::Rect nativeContentRect;
     base::Size logicalExtent;
     std::string displayId;
+    // Base SDR output color description derived from EDID (updated on reprobe/EDID refresh).
+    core::ColorDescription baseColorDescription = core::ColorDescription::srgb();
     // Active KMS / renderer output encoding color description (SDR while idle).
     core::ColorDescription colorDescription = core::ColorDescription::srgb();
     // Output capability description advertised to Wayland clients via

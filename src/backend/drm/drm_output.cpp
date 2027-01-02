@@ -375,25 +375,30 @@ gbm_surface *DrmOutput::createSurface(const base::Size &size) const
     return surface;
 }
 
-bool DrmOutput::init(render::EglRenderer *renderer)
+void DrmOutput::initHdrCapabilities()
 {
-    m_renderer = renderer;
-
-    const uint32_t fallbackFormat = m_backend ? m_backend->format() : DRM_FORMAT_XRGB8888;
     const auto primary = std::find_if(m_config.planes.begin(), m_config.planes.end(),
                                       [this](const DrmPlane &plane) {
                                           return plane.id == m_config.planeId;
                                       });
     if (primary != m_config.planes.end())
         m_hdrCapabilities.primaryFormats = primary->formats;
-    m_hdrCapabilities.eglFp16 = renderer->supportsScanoutFormat(DRM_FORMAT_ABGR16161616F);
-    m_hdrCapabilities.egl10Bit = renderer->supportsScanoutFormat(DRM_FORMAT_ARGB2101010);
+    m_hdrCapabilities.eglFp16 = m_renderer && m_renderer->supportsScanoutFormat(DRM_FORMAT_ABGR16161616F);
+    m_hdrCapabilities.egl10Bit = m_renderer && m_renderer->supportsScanoutFormat(DRM_FORMAT_ARGB2101010);
     m_hdrCapabilities.fp16LinearInPq =
             m_config.connectorProperties.value("FP16_LINEAR_IN_PQ", 0) != 0;
     m_hdrCapabilities.pqReferenceLuminance = static_cast<uint32_t>(
             m_config.connectorProperties.value("PQ_REFERENCE_LUMINANCE", 203));
     m_hdrCapabilities.hasColorspace = m_config.connectorProperties.id("Colorspace") != 0;
     m_hdrCapabilities.hasHdrMetadata = m_config.connectorProperties.id("HDR_OUTPUT_METADATA") != 0;
+}
+
+bool DrmOutput::init(render::EglRenderer *renderer)
+{
+    m_renderer = renderer;
+
+    const uint32_t fallbackFormat = m_backend ? m_backend->format() : DRM_FORMAT_XRGB8888;
+    initHdrCapabilities();
 
     std::vector<uint32_t> candidates;
     const HdrPixelFormat negotiated = negotiateHdrPixelFormat(m_hdrCapabilities);
@@ -458,20 +463,7 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     scanoutConfig.modeSize = size();
     m_scanout = std::make_unique<ScanoutController>(m_device, std::move(scanoutConfig));
 
-    const auto primary = std::find_if(m_config.planes.begin(), m_config.planes.end(),
-                                      [this](const DrmPlane &plane) {
-                                          return plane.id == m_config.planeId;
-                                      });
-    if (primary != m_config.planes.end())
-        m_hdrCapabilities.primaryFormats = primary->formats;
-    m_hdrCapabilities.eglFp16 = m_renderer->supportsScanoutFormat(DRM_FORMAT_ABGR16161616F);
-    m_hdrCapabilities.egl10Bit = m_renderer->supportsScanoutFormat(DRM_FORMAT_ARGB2101010);
-    m_hdrCapabilities.fp16LinearInPq =
-            m_config.connectorProperties.value("FP16_LINEAR_IN_PQ", 0) != 0;
-    m_hdrCapabilities.pqReferenceLuminance = static_cast<uint32_t>(
-            m_config.connectorProperties.value("PQ_REFERENCE_LUMINANCE", 203));
-    m_hdrCapabilities.hasColorspace = m_config.connectorProperties.id("Colorspace") != 0;
-    m_hdrCapabilities.hasHdrMetadata = m_config.connectorProperties.id("HDR_OUTPUT_METADATA") != 0;
+    initHdrCapabilities();
     if (m_scanoutFormat)
         m_activeHdrFormat = activeHdrPixelFormat(m_scanoutFormat, m_hdrCapabilities);
     else if (!m_backend)
@@ -479,13 +471,7 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     else
         m_activeHdrFormat = HdrPixelFormat::Sdr;
     if (m_hdrCapabilities.hasHdrMetadata) {
-        HdrStaticMetadata metadata;
-        metadata.minLuminance = panelMinLuminance(m_hdrCapabilities);
-        metadata.maxLuminance = panelMaxLuminance(m_hdrCapabilities);
-        if (m_hdrCapabilities.edidMaxFall > 0.0f) {
-            metadata.maxFrameAverageLightLevel =
-                    static_cast<uint32_t>(std::lround(m_hdrCapabilities.edidMaxFall));
-        }
+        const HdrStaticMetadata metadata = buildHdrStaticMetadata(m_hdrCapabilities);
         createHdrMetadataBlob(m_device, metadata, &m_hdrMetadataBlob);
     }
     CF_INFO(cfDrm) << "HDR format for" << publicName()
@@ -504,21 +490,37 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     return true;
 }
 
-void DrmOutput::setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall)
+void DrmOutput::setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall,
+                                    bool hasHdrBlock, bool supportsPq,
+                                    std::optional<core::ColorPrimaries> primaries)
 {
     m_hdrCapabilities.edidMinLuminance = minLuminance;
     m_hdrCapabilities.edidMaxLuminance = maxLuminance;
     m_hdrCapabilities.edidMaxFall = maxFall;
+    m_hdrCapabilities.edidHasHdrBlock = hasHdrBlock;
+    m_hdrCapabilities.edidSupportsPq = supportsPq;
+    m_hdrCapabilities.edidPrimaries = primaries;
+    if (!isHdrCapable(m_hdrCapabilities, m_activeHdrFormat) && m_hdrState.forceSdr()) {
+        if (m_target)
+            m_target->invalidate();
+        if (m_renderer) {
+            m_renderer->invalidateFrame();
+            auto context = m_renderer->outputContext();
+            context.colorDescription = m_sdrOutputDescription;
+            m_renderer->setOutputContext(std::move(context));
+        }
+        m_forceFrame = true;
+        if (m_scanout) {
+            m_scanout->setHardwareCursor(m_cursor != nullptr);
+            m_scanout->setHdrOutput(false, 0);
+        }
+        hdrActiveChanged();
+        scheduleFrame(Reason::Scene);
+    }
     if (!m_hdrCapabilities.hasHdrMetadata || !m_device)
         return;
     uint32_t newBlob = 0;
-    HdrStaticMetadata metadata;
-    metadata.minLuminance = panelMinLuminance(m_hdrCapabilities);
-    metadata.maxLuminance = panelMaxLuminance(m_hdrCapabilities);
-    if (m_hdrCapabilities.edidMaxFall > 0.0f) {
-        metadata.maxFrameAverageLightLevel =
-                static_cast<uint32_t>(std::lround(m_hdrCapabilities.edidMaxFall));
-    }
+    const HdrStaticMetadata metadata = buildHdrStaticMetadata(m_hdrCapabilities);
     if (!createHdrMetadataBlob(m_device, metadata, &newBlob))
         return;
     if (m_hdrMetadataBlob)
@@ -581,7 +583,7 @@ void DrmOutput::initEdrSysfsMonitoring()
             if (fd >= 0) {
                 m_edrHeadroomFd = fd;
                 m_edrHeadroomMilli = 0;
-                onEdrHeadroomEvent(0);
+                onEdrHeadroomEvent(0, /*initial=*/true);
                 if (m_edrHeadroomFd >= 0) {
                     if (auto *loop = core::mainLoop()) {
                         m_edrHeadroomWatch =
@@ -659,33 +661,50 @@ void DrmOutput::initEdrSysfsMonitoring()
     }
 }
 
-void DrmOutput::onEdrHeadroomEvent(uint32_t events)
+void DrmOutput::onEdrHeadroomEvent(uint32_t events, bool initial)
 {
     if (m_edrHeadroomFd < 0)
         return;
+    const auto resetLiveHeadroom = [&] {
+        const bool hadLive = m_hdrCapabilities.liveHeadroom > 0.0f || m_edrHeadroomMilli != 0;
+        m_edrHeadroomMilli = 0;
+        m_hdrCapabilities.liveHeadroom = 0.0f;
+        if (hadLive && !initial && m_hdrState.active()) {
+            m_forceFrame = true;
+            scheduleFrame(Reason::Scene);
+        }
+    };
     if ((events & EPOLLHUP) != 0) {
         stopEdrHeadroomMonitoring();
+        resetLiveHeadroom();
         return;
     }
     if (::lseek(m_edrHeadroomFd, 0, SEEK_SET) < 0) {
         stopEdrHeadroomMonitoring();
+        resetLiveHeadroom();
         return;
     }
     char buf[64] = {};
     const ssize_t n = ::read(m_edrHeadroomFd, buf, sizeof(buf) - 1);
     if (n <= 0) {
         stopEdrHeadroomMonitoring();
+        resetLiveHeadroom();
         return;
     }
     buf[n] = '\0';
     char *end = nullptr;
     const long milli = std::strtol(buf, &end, 10);
-    if (end == buf || milli <= 0)
+    if (end == buf || milli < 0)
         return;
+    if (milli == 0) {
+        resetLiveHeadroom();
+        refreshBacklightLuminance(false);
+        return;
+    }
     if (milli != m_edrHeadroomMilli) {
         m_edrHeadroomMilli = milli;
         m_hdrCapabilities.liveHeadroom = std::max(1.0f, static_cast<float>(milli) / 1000.0f);
-        if (m_hdrState.active()) {
+        if (!initial && m_hdrState.active()) {
             m_forceFrame = true;
             scheduleFrame(Reason::Scene);
         }
@@ -761,8 +780,18 @@ void DrmOutput::refreshBacklightLuminance(bool force)
     {
         std::ifstream bf(m_backlightBrightnessPath);
         std::ifstream mf(m_backlightMaxPath);
-        if (!(bf >> brightness) || !(mf >> maxBrightness) || maxBrightness <= 0)
+        if (!(bf >> brightness) || !(mf >> maxBrightness) || maxBrightness <= 0) {
+            if (m_hdrCapabilities.currentSdrLuminance > 0.0f) {
+                m_hdrCapabilities.currentSdrLuminance = 0.0f;
+                const auto nextAdvertised = advertisedColorDescription(m_sdrOutputDescription);
+                if (!m_lastAdvertisedColor
+                    || !m_lastAdvertisedColor->effectivelyEquals(nextAdvertised)) {
+                    m_lastAdvertisedColor = nextAdvertised;
+                    hdrActiveChanged();
+                }
+            }
             return;
+        }
     }
     const float panelMax = panelMaxLuminance(m_hdrCapabilities);
     const float fraction = std::clamp(static_cast<float>(brightness) / static_cast<float>(maxBrightness),
@@ -782,8 +811,7 @@ void DrmOutput::refreshBacklightLuminance(bool force)
 
 void DrmOutput::setHdrVisible(bool visible)
 {
-    if (m_hdrRejected || !m_hdrCapabilities.hasColorspace || !m_hdrCapabilities.hasHdrMetadata
-        || !m_hdrMetadataBlob || m_activeHdrFormat == HdrPixelFormat::Sdr)
+    if (m_hdrRejected || !m_hdrMetadataBlob || !isHdrCapable(m_hdrCapabilities, m_activeHdrFormat))
         return;
     const bool changed = m_hdrState.update(visible);
     if (!changed && (!visible && m_hdrState.active())) {

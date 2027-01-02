@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include <drm_fourcc.h>
@@ -34,6 +35,9 @@ struct HdrOutputCapabilities {
     float edidMinLuminance = 0.0f;
     float edidMaxLuminance = 0.0f;
     float edidMaxFall = 0.0f;
+    bool edidHasHdrBlock = false;
+    bool edidSupportsPq = false;
+    std::optional<core::ColorPrimaries> edidPrimaries;
     // Live EDR headroom from kernel sysfs (`fp16_headroom_milli / 1000.0`),
     // 0 when unavailable (falls back to EDID panel peak).
     float liveHeadroom = 0.0f;
@@ -92,6 +96,10 @@ struct HdrStaticMetadata {
     uint32_t maxContentLightLevel = 0;
     uint32_t maxFrameAverageLightLevel = 0;
 };
+
+// Builds CTA-861 static metadata from parsed EDID primaries and luminances,
+// falling back to BT.2020 primaries when EDID primaries are unavailable.
+HdrStaticMetadata buildHdrStaticMetadata(const HdrOutputCapabilities &capabilities);
 
 // Creates a CTA-861 static metadata blob for HDR_OUTPUT_METADATA. The caller
 // owns the blob id and must destroy it after the KMS commit no longer uses it.

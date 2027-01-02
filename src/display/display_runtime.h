@@ -90,6 +90,8 @@ public:
     }
 
     static bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport);
+    static void syncOutputHdrColor(compositor::Output &model, const backend::DrmOutput &output,
+                                   compositor::Compositor &compositor);
 
     std::function<void()> lockRequested;
     // A rotation's transition waits for it as for the desktop window.
