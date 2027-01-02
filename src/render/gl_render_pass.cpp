@@ -665,6 +665,7 @@ bool GlRenderPass::generateLinearMipmaps(GlTexture *target)
     glDisable(GL_BLEND);
     glUseProgram(m_mipmapProgram);
     glUniform1i(m_mipmapSourceUniform, 0);
+    glUniform1i(m_mipmapProgram.uniform("uSrcTf"), static_cast<int>(tf));
     const bool hasAlpha = pixelFormatHasAlpha(target->format()) && !target->contentOpaque;
     glUniform1f(m_mipmapHasAlphaUniform, hasAlpha ? 1.0f : 0.0f);
 
