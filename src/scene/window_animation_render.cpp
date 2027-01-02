@@ -573,8 +573,19 @@ bool WindowAnimation::beginExternalTransition(render::Renderer &renderer)
         finish();
     // Direct scanout and live blur can leave the texture cache empty or stale.
     // Force a snapshot while the source geometry and visual are still intact.
+    // For rounded windows entering fullscreen, capture the source texture
+    // without baked corner clipping so drawExteriorMorph() can smoothly morph
+    // the corner radius from R -> 0 without transparent corner gaps.
     const Sample shown = m_running ? m_presented : Sample {absoluteGeometry(), 1, 0};
-    const bool needsSnapshot = !m_texture
+    if (!m_running) {
+        for (const Node *child : children()) {
+            if (const auto *visual = dynamic_cast<const WindowVisualNode *>(child))
+                m_visual = visual->state();
+        }
+    }
+    const bool unclipCorners = !m_running && m_visual.clipContent && m_visual.shape.radius > 0
+            && !m_visual.shape.bounds.isEmpty();
+    const bool needsSnapshot = !m_texture || unclipCorners
             || (!m_running
                 && (!m_textureReusable || m_directBackdrop
                     || (m_textureBlurSuppressed && !renderer.suppressBackgroundBlur
@@ -592,7 +603,10 @@ bool WindowAnimation::beginExternalTransition(render::Renderer &renderer)
                 const bool revealed = renderer.revealHiddenSurfaces;
                 renderer.suppressWindowOutlines = true;
                 renderer.revealHiddenSurfaces = false;
+                if (unclipCorners)
+                    renderer.windowCorners = render::Renderer::WindowCorners {0, base::SizeF(1, 1)};
                 renderSubtree(renderer);
+                renderer.windowCorners.reset();
                 renderer.revealHiddenSurfaces = revealed;
                 renderer.suppressWindowOutlines = suppressed;
             }))
@@ -608,6 +622,7 @@ bool WindowAnimation::beginExternalTransition(render::Renderer &renderer)
     m_oldCoverage = m_coverage;
     m_oldBounds = m_textureBounds;
     m_oldVisual = m_visual;
+    m_oldUnclippedCorners = unclipCorners;
     m_from = shown.bounds;
     m_startOpacity = shown.opacity;
     m_textureReusable = false;
@@ -628,7 +643,18 @@ void WindowAnimation::renderExternalTransition(render::Renderer &renderer, doubl
     if (t == 0 && m_oldTexture) {
         Sample held = sample;
         held.opacity *= m_opacity;
-        draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, held);
+        if (m_oldUnclippedCorners && !m_oldVisual.shape.bounds.isEmpty()) {
+            const render::RoundedShape oldBody =
+                    transformedShape(m_oldVisual.shape, m_oldBounds, held);
+            renderer.pushExcludedRoundedClip(render::RoundedShape {oldBody.bounds, 0});
+            draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, held);
+            renderer.popRoundedClip();
+            renderer.pushRoundedClip(oldBody);
+            draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, held);
+            renderer.popRoundedClip();
+        } else {
+            draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, held);
+        }
         outline(renderer, m_oldVisual, m_oldBounds, held);
         return;
     }

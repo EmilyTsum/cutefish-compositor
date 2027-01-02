@@ -181,6 +181,7 @@ WindowAnimation::Sample WindowAnimation::current() const
 void WindowAnimation::finish()
 {
     m_external = false;
+    m_oldUnclippedCorners = false;
     m_running = false;
     m_holding = false;
     m_firstFrame = false;
@@ -225,6 +226,7 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
         return;
     }
     m_external = false;
+    m_oldUnclippedCorners = false;
     const bool interrupted = m_running;
     const Sample previous = interrupted ? m_presented : Sample {from, 1, 0};
     m_from = interrupted ? previous.bounds : base::RectF(from);
@@ -425,12 +427,18 @@ void WindowAnimation::drawExteriorMorph(render::Renderer &renderer, const Sample
         draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value);
     } else {
         if ((oldExterior && !newExterior) || exterior > 0) {
-            renderer.pushExcludedRoundedClip(body);
-            if (oldExterior && !newExterior)
+            if (oldExterior && !newExterior) {
+                const render::RoundedShape excluded =
+                        m_oldUnclippedCorners ? render::RoundedShape {body.bounds, 0} : body;
+                renderer.pushExcludedRoundedClip(excluded);
                 draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, value, 1 - progress);
-            if (exterior > 0)
+                renderer.popRoundedClip();
+            }
+            if (exterior > 0) {
+                renderer.pushExcludedRoundedClip(body);
                 draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value, exterior);
-            renderer.popRoundedClip();
+                renderer.popRoundedClip();
+            }
         }
         renderer.pushRoundedClip(body);
         if (blend < 1)

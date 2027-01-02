@@ -336,6 +336,7 @@ private:
     bool m_interactiveResizing = false;
     bool m_boundsContentReady = true;
     bool m_external = false;
+    bool m_oldUnclippedCorners = false;
     mutable std::optional<Sample> m_externalSample;
     float m_startOpacity = 1;
     float m_opacity = 1;

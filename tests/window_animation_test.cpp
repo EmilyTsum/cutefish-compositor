@@ -2145,3 +2145,50 @@ TEST(WindowAnimation, ExternalTransitionHoldsThePresentedTextureUntilDriven)
     EXPECT_FALSE(layer.externallyDriven());
     EXPECT_FALSE(layer.isWaitingForBoundsContent());
 }
+
+TEST(WindowAnimation, EnteringFullscreenCapturesUnclippedCornersAndMorphsSmoothly)
+{
+    const base::Rect normal(100, 100, 400, 300);
+    const base::Rect fullscreen(0, 0, 1000, 800);
+    scene::Scene scene;
+    SnapshotRenderer renderer;
+    auto *layer = static_cast<Animation *>(
+            scene.root()->addChild(std::make_unique<Animation>([] { return 0.0; })));
+    layer->setGeometry(normal);
+    layer->finish();
+    auto *visual = static_cast<scene::WindowVisualNode *>(
+            layer->addChild(std::make_unique<scene::WindowVisualNode>()));
+    visual->setState(frameVisual(normal.size(), /*rounded=*/true));
+    visual->addChild(std::make_unique<scene::ColorNode>(render::Color {0.2f, 0.4f, 0.8f, 1.0f}))
+            ->setGeometry(base::Rect(base::Point(), normal.size()));
+
+    // Settle a normal cached snapshot first (with rounded corners baked in).
+    scene.render(renderer);
+    renderer.clips.clear();
+
+    // Entering fullscreen forces a fresh unclipped snapshot (radius == 0) of the source window.
+    ASSERT_TRUE(layer->beginExternalTransition(renderer));
+    ASSERT_FALSE(renderer.clips.empty());
+    EXPECT_DOUBLE_EQ(0.0, renderer.clips.front().radius);
+
+    // Held frame at progress == 0 still clips to the original 12px radius.
+    visual->setState(frameVisual(fullscreen.size(), /*rounded=*/false));
+    layer->setGeometry(fullscreen);
+    renderer.clips.clear();
+    layer->renderExternalTransition(renderer, 0.0);
+    ASSERT_EQ(2u, renderer.clips.size());
+    EXPECT_TRUE(renderer.clips[0].excluded);
+    EXPECT_DOUBLE_EQ(0.0, renderer.clips[0].radius);
+    EXPECT_FALSE(renderer.clips[1].excluded);
+    EXPECT_NEAR(12.0, renderer.clips[1].radius, 1e-6);
+
+    // Mid-transition at progress == 0.5 morphs corners smoothly to 6px (12 * (1 - 0.5))
+    // while excluding only the rectangular body bounds for the fading shadow.
+    renderer.clips.clear();
+    layer->renderExternalTransition(renderer, 0.5);
+    ASSERT_EQ(3u, renderer.clips.size());
+    EXPECT_TRUE(renderer.clips[1].excluded);
+    EXPECT_DOUBLE_EQ(0.0, renderer.clips[1].radius);
+    EXPECT_FALSE(renderer.clips[2].excluded);
+    EXPECT_NEAR(6.0, renderer.clips[2].radius, 1e-6);
+}
