@@ -11,6 +11,21 @@
 
 namespace cutefish::wm {
 
+enum class FullscreenMenuBarMode {
+    Always,
+    AutoHide,
+    Hidden,
+};
+
+struct MenuBarPolicy {
+    static constexpr int kHeight = 32;
+    FullscreenMenuBarMode fullscreen = FullscreenMenuBarMode::Always;
+    bool notchEnabled = true;
+    int notchHeightOffset = 0;
+
+    bool operator==(const MenuBarPolicy &) const = default;
+};
+
 enum class WindowType {
     Normal,
     Popup,

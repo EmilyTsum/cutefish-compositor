@@ -152,6 +152,8 @@ DockLayoutManager::DockLayoutManager(WindowManager *manager)
     m_managerSignals.push_back(m_manager->pointerMoved.connect([this](const base::PointF &location) {
         onPointerMoved(location);
     }));
+    m_managerSignals.push_back(m_manager->outputsChanged.connect([this] { update(); }));
+    m_managerSignals.push_back(m_manager->menuBarPolicyChanged.connect([this] { update(); }));
     if (input::Seat *seat = m_manager->seat()) {
         m_pointer = seat->pointerLocation();
         m_managerSignals.push_back(seat->pointerConstraints()->activeChanged.connect([this] {
@@ -280,10 +282,14 @@ bool DockLayoutManager::isLaunchpadShowing(const base::Rect &output) const
     });
 }
 
-DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
+DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock, const Dock &entry,
                                                          const base::Rect &output) const
 {
     const WorkspaceState workspace = workspaceStateFor(output);
+    if (!isAwayForSession() && workspace == WorkspaceState::Fullscreen
+        && m_manager->notchTopFor(output) > 0 && isTopBar(dock, entry, output)
+        && m_manager->menuBarPolicy().fullscreen == FullscreenMenuBarMode::Always)
+        return DockVisibilityState::Visible;
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
     if (dock->role() == WindowRole::Panel)
@@ -312,6 +318,11 @@ DockAutoHideState DockLayoutManager::computeAutoHideState(const Window *dock, co
     if (isLaunchpadShowing(output))
         return DockAutoHideState::Shown;
 
+    const bool topBar = isTopBar(dock, entry, output);
+    const bool notched = topBar && m_manager->notchTopFor(output) > 0;
+    if (notched && m_manager->menuBarPolicy().fullscreen == FullscreenMenuBarMode::Hidden)
+        return DockAutoHideState::Hidden;
+
     const auto &children = dock->transientChildren();
     if (std::any_of(children.begin(), children.end(), [](const Window *child) {
             return child->isVisible();
@@ -322,7 +333,7 @@ DockAutoHideState DockLayoutManager::computeAutoHideState(const Window *dock, co
     if (dock->role() == WindowRole::Dock && fullscreenCapturesPointer(output))
         return DockAutoHideState::Hidden;
 
-    if (isTopBar(dock, entry, output)) {
+    if (topBar && !notched) {
         const Window *fullscreen = fullscreenWindowFor(output);
         if (!fullscreen || !fullscreen->rootSurface() || !fullscreen->rootSurface()->hasFullscreenBars())
             return DockAutoHideState::Hidden;
@@ -330,9 +341,10 @@ DockAutoHideState DockLayoutManager::computeAutoHideState(const Window *dock, co
 
     if (m_pointer) {
         base::Rect region = shownRegion(reachedBounds(dock, entry.edge), output, entry.edge);
-        if (isTopBar(dock, entry, output))
+        if (topBar && !notched)
             region.setBottom(region.bottom() + fullscreenWindowFor(output)->rootSurface()->fullscreenBarsHeight());
-        if (revealing && region.contains(m_pointer->toPoint()))
+        if (revealing && (!notched || entry.autoHide == DockAutoHideState::Shown)
+            && region.contains(m_pointer->toPoint()))
             return DockAutoHideState::Shown;
         if (revealStrip(output, entry.edge).contains(m_pointer->toPoint()))
             return DockAutoHideState::Shown;
@@ -342,6 +354,17 @@ DockAutoHideState DockLayoutManager::computeAutoHideState(const Window *dock, co
 }
 
 void DockLayoutManager::update()
+{
+    std::vector<base::Rect> bars;
+    for (const auto &output : m_manager->outputAreas()) {
+        if (output.notchTop > 0 && workspaceStateFor(output.bounds) == WorkspaceState::Fullscreen)
+            bars.emplace_back(output.bounds.x(), output.bounds.y(), output.bounds.width(), output.notchTop);
+    }
+    m_manager->setNotchBars(bars);
+    updateDocks();
+}
+
+void DockLayoutManager::updateDocks()
 {
     m_manager->updateWorkAreas();
     for (Window *window : m_manager->windows()) {
@@ -369,7 +392,7 @@ void DockLayoutManager::enter(Window *dock, Dock &entry)
     if (output.isEmpty())
         return;
     entry.edge = edgeFor(dock->bounds(), output);
-    entry.visibility = computeVisibility(dock, output);
+    entry.visibility = computeVisibility(dock, entry, output);
     entry.autoHide = computeAutoHideState(dock, entry, output, false);
     m_manager->setDockHidden(dock, entry.autoHide == DockAutoHideState::Hidden);
     entry.offset = hiddenOffset(reachedBounds(dock, entry.edge), output, entry.edge);
@@ -398,7 +421,7 @@ void DockLayoutManager::updateDock(Window *dock, Dock &entry)
     if (output.isEmpty())
         return;
     entry.edge = edgeFor(dock->bounds(), output);
-    entry.visibility = computeVisibility(dock, output);
+    entry.visibility = computeVisibility(dock, entry, output);
 
     const bool wasPointerOver = entry.pointerOver;
     entry.pointerOver = m_pointer
@@ -463,7 +486,7 @@ void DockLayoutManager::updateReveal(Window *dock, Dock &entry)
         return;
     Window *fullscreen = fullscreenWindowFor(output);
     const int offset = fullscreen && entry.autoHide == DockAutoHideState::Shown
-            ? std::max(0, dock->bounds().bottom() - output.top())
+            ? std::max(0, dock->bounds().bottom() - fullscreen->bounds().top())
             : 0;
     Window *previous = m_manager->windowById(entry.revealedOver);
     if (previous != fullscreen) {
@@ -481,8 +504,11 @@ void DockLayoutManager::updateReveal(Window *dock, Dock &entry)
             ? fullscreen
             : nullptr;
     Window *pushed = m_manager->windowById(entry.pushed);
-    if (pushed == pushing)
+    if (pushed == pushing) {
+        if (pushing)
+            present(dock, entry);
         return;
+    }
     if (pushed)
         pushed->setPresentationOffset(base::Point());
     entry.pushed = pushing ? pushing->id() : 0;
@@ -513,8 +539,8 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
     dock->setPresentationHidden(hidden);
     if (Window *pushed = m_manager->windowById(entry.pushed)) {
-        const base::Rect output = m_manager->outputBoundsFor(dock);
-        const int reach = entry.parked ? 0 : std::max(0, dock->bounds().bottom() + offset.y() - output.top());
+        const int reach = entry.parked ? 0
+                : std::max(0, dock->bounds().bottom() + offset.y() - pushed->bounds().top());
         // The pushed window eases back with the overview though the bar is already gone.
         pushed->setPresentationOffset(base::Point(0, int(std::lround(reach * (1 - m_overviewProgress)))));
     }
@@ -579,7 +605,7 @@ void DockLayoutManager::onWindowRemoved(Window *window)
 void DockLayoutManager::onPointerMoved(const base::PointF &location)
 {
     m_pointer = location;
-    update();
+    updateDocks();
 }
 
 void DockLayoutManager::onWindowBoundsChanged(Window *, const base::Rect &)

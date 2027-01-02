@@ -36,6 +36,7 @@ public:
     void barChanged();
     // The row calls it whenever it moved its views.
     void placeItems();
+    double widthThatFits(double available) const;
 
     std::function<void()> onWidthChanged;
 

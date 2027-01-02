@@ -4,6 +4,7 @@
 
 #include "shell/menubar/menu_bar.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <iterator>
 
@@ -28,10 +29,26 @@ static const char *const kBackgroundKey = "MenuBar/ShowBackground";
 
 namespace {
 
+constexpr const char *kFullscreenKey = "MenuBar/FullscreenMode";
+constexpr const char *kNotchKey = "MenuBar/NotchMode";
+constexpr const char *kOffsetKey = "MenuBar/NotchHeightOffset";
+
+std::optional<wm::FullscreenMenuBarMode> fullscreenMode(const std::string &name)
+{
+    if (name == "always")
+        return wm::FullscreenMenuBarMode::Always;
+    if (name == "auto-hide")
+        return wm::FullscreenMenuBarMode::AutoHide;
+    if (name == "hidden")
+        return wm::FullscreenMenuBarMode::Hidden;
+    return std::nullopt;
+}
+
 struct LoadedSettings
 {
     std::array<bool, std::size(kControlDefaults)> shown {};
     bool background = false;
+    wm::MenuBarPolicy policy;
 };
 
 } // namespace
@@ -73,9 +90,23 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 for (int i = 0; i < kControlCount; ++i)
                     loaded.shown[i] = settings.boolValue(kControlKeys[i], kControlDefaults[i]);
                 loaded.background = settings.boolValue(kBackgroundKey, false);
+                const auto mode = fullscreenMode(settings.stringValue(kFullscreenKey));
+                loaded.policy.fullscreen = mode.value_or(wm::FullscreenMenuBarMode::Always);
+                loaded.policy.notchEnabled = settings.stringValue(kNotchKey) != "off";
+                loaded.policy.notchHeightOffset = int(std::clamp<int64_t>(settings.intValue(kOffsetKey), -16, 16));
                 return loaded;
             },
             [this](LoadedSettings loaded) {
+                const auto previous = m_policy;
+                if (!m_fullscreenSet)
+                    m_policy.fullscreen = loaded.policy.fullscreen;
+                if (!m_notchSet)
+                    m_policy.notchEnabled = loaded.policy.notchEnabled;
+                if (!m_offsetSet)
+                    m_policy.notchHeightOffset = loaded.policy.notchHeightOffset;
+                if (previous != m_policy)
+                    policyChanged();
+
                 bool changed = false;
                 for (int i = 0; i < kControlCount; ++i) {
                     if (m_controlSet[i] || loaded.shown[i] == m_controlShown[i])
@@ -115,6 +146,14 @@ bool MenuBar::registerServices()
                 dbus::ArgumentNames{{"control", "shown"}, {}});
         object->addMethod("setBackgroundShown", [this](bool shown) { setBackgroundShown(shown); },
                           dbus::ArgumentNames{{"shown"}, {}});
+        object->addMethod("setFullscreenMode", [this](const std::string &mode) { setFullscreenMode(mode); },
+                          dbus::ArgumentNames{{"mode"}, {}});
+        object->addMethod("setNotchMode", [this](const std::string &mode) { setNotchMode(mode); },
+                          dbus::ArgumentNames{{"mode"}, {}});
+        object->addMethod("setNotchHeightOffset", [this](int32_t offsetPx) { setNotchHeightOffset(offsetPx); },
+                          dbus::ArgumentNames{{"offsetPx"}, {}});
+        object->addMethod("notchDetected", [this] { return notchDetected && notchDetected(); });
+        object->addMethod("notchAutoHeight", [this] { return int32_t(notchAutoHeight ? notchAutoHeight() : 0); });
         object->addMethod("mediaPlayPause", [this] {
             if (auto *player = m_mpris.current())
                 player->playPause();
@@ -176,6 +215,37 @@ void MenuBar::setBackgroundShown(bool shown)
     m_backgroundShown = shown;
     writeSettings(m_settingsPath, [shown](base::Settings &settings) { settings.setValue(kBackgroundKey, shown); });
     backgroundChanged();
+}
+
+void MenuBar::setFullscreenMode(const std::string &mode)
+{
+    const auto value = fullscreenMode(mode);
+    if (!value)
+        return;
+    m_fullscreenSet = true;
+    m_policy.fullscreen = *value;
+    writeSettings(m_settingsPath, [mode](base::Settings &settings) { settings.setValue(kFullscreenKey, mode); });
+    policyChanged();
+}
+
+void MenuBar::setNotchMode(const std::string &mode)
+{
+    if (mode != "auto" && mode != "off")
+        return;
+    m_notchSet = true;
+    m_policy.notchEnabled = mode == "auto";
+    writeSettings(m_settingsPath, [mode](base::Settings &settings) { settings.setValue(kNotchKey, mode); });
+    policyChanged();
+}
+
+void MenuBar::setNotchHeightOffset(int offsetPx)
+{
+    m_offsetSet = true;
+    m_policy.notchHeightOffset = std::clamp(offsetPx, -16, 16);
+    writeSettings(m_settingsPath, [offset = m_policy.notchHeightOffset](base::Settings &settings) {
+        settings.setValue(kOffsetKey, offset);
+    });
+    policyChanged();
 }
 
 std::optional<MenuBar::Control> MenuBar::controlFromName(const std::string &name)

@@ -30,8 +30,6 @@
 
 namespace cutefish::shell {
 
-static constexpr int kBarHeight = 32;
-
 class ControlCenter::PopupRoot final : public ui::View, public KnobGlassHost
 {
 public:
@@ -143,6 +141,7 @@ ControlCenter::ControlCenter(Shell *shell, std::unique_ptr<ControlCenterServices
         applyPresence(m_closing);
     }));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] {
+        resizeControlCenter();
         for (Panel panel : {Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery})
             fitToWorkArea(panel);
         if (m_open[0].pager && m_open[0].pager->detailPage())
@@ -297,7 +296,8 @@ base::Rect ControlCenter::frameOf(ShellWindow *bar, const base::Rect &anchor, co
     const int right = screen.x() + screen.width() - width - margin;
     const int x = std::max(screen.x() + margin, std::min(barOrigin.x() + anchor.x() + 3, right));
     // The bar sits at the top of its own screen, which need not be at y 0.
-    return base::Rect(x, screen.y() + kBarHeight + margin, width, height);
+    const int barHeight = bar ? bar->geometry().height() : wm::MenuBarPolicy::kHeight;
+    return base::Rect(x, screen.y() + barHeight + margin, width, height);
 }
 
 // The largest whole length up to `length` that is whole device pixels too.
@@ -627,9 +627,11 @@ void ControlCenter::fitToWorkArea(Panel panel)
     if (!open.window || !open.panel)
         return;
     const base::Rect geometry = panelGeometry(panel, open.bar, open.anchor);
-    if (geometry.height() == open.geometry.height())
+    if (geometry == open.geometry)
         return;
-    open.geometry.setHeight(geometry.height());
+    if (geometry.topLeft() != open.geometry.topLeft())
+        open.window->setPopupPlacement(placementAt(open.bar, geometry));
+    open.geometry = geometry;
     open.panel->setMaximumHeight(geometry.height());
     updateWindow(panel);
 }

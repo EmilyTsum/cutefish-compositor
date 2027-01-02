@@ -16,6 +16,7 @@
 #include "compositor/menu_model.h"
 #include "compositor/surface.h"
 #include "dbus_test_client.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -125,6 +126,7 @@ protected:
     testsupport::FakeRenderer renderer;
     input::Seat seat {&compositor};
     input::InputManager input {&seat};
+    display::DisplayManager displays;
     wm::WindowManager manager {&compositor, &seat};
     test::TemporaryDirectory directory;
     std::unique_ptr<shell::Shell> shell;
@@ -203,6 +205,50 @@ TEST_F(MenuBarViewTest, TheBarIsAPanelAlongThePrimaryOutputsTop)
     test::runFor(std::chrono::milliseconds(20));
     frame();
     EXPECT_EQ(base::Rect(0, 0, 1280, 32), bar->window()->wmWindow()->bounds());
+}
+
+TEST_F(MenuBarViewTest, TheNotchLimitsBothTheBarAndExternalStatusSurfaces)
+{
+    display::DisplaySnapshot panel;
+    panel.sessionId = display::DisplayId("panel");
+    panel.persistentKey = panel.portKey = panel.connectorName = "eDP-1";
+    panel.devicePath = "/dev/dri/card7";
+    panel.physicalSizeMm = {300, 200};
+    panel.modes = {{kOutput.size(), 60000, 148500, 1600, 1000, 0, "mode", true}};
+    panel.notch.notchRows = 34;
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1, {panel}}));
+    display::LogicalDisplay screen {panel.sessionId, {panel.sessionId}, panel.connectorName, kOutput,
+                                    kOutput, {}, display::DisplayRotation::Normal, true, {34, 20, 620, 1020, 1420}};
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 1, {panel}, {screen}, {}}));
+    manager.setDisplayManager(&displays);
+    frame();
+    EXPECT_TRUE(bar->menuBar().notchDetected());
+    EXPECT_EQ(34, bar->menuBar().notchAutoHeight());
+    EXPECT_EQ(34, bar->window()->geometry().height());
+    EXPECT_EQ(34, manager.workAreaForOutput(kOutput).top());
+    const auto clock = onScreen(bar->clock());
+    EXPECT_NEAR(1420, clock.x + clock.width, 1);
+
+    auto surface = compositor.createSurface();
+    wm::StatusItem::Client client;
+    client.configure = [](int, int) { return 1u; };
+    wm::StatusItem item(manager.statusItems(), surface.get(), "app", client);
+    ASSERT_TRUE(item.acknowledgeConfigure(1));
+    auto pool = testsupport::makePool(400 * 34 * 4);
+    surface->attach(pool->createBuffer({400, 34}, 0, 400 * 4, render::PixelFormat::Bgra8888, nullptr), {});
+    surface->damage(base::Rect(0, 0, 400, 34));
+    surface->commit();
+    frame();
+    EXPECT_FALSE(item.isPlaced());
+    bar->menuBar().setNotchHeightOffset(5);
+    frame();
+    EXPECT_EQ(39, bar->window()->geometry().height());
+    EXPECT_EQ(39, manager.workAreaForOutput(kOutput).top());
+    bar->menuBar().setNotchMode("off");
+    frame();
+    EXPECT_EQ(32, bar->window()->geometry().height());
+    EXPECT_TRUE(item.isPlaced());
+    EXPECT_EQ(34, bar->menuBar().notchAutoHeight());
 }
 
 TEST_F(MenuBarViewTest, ItemsAbutTheEdgeAndEachOther)

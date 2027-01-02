@@ -333,7 +333,7 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
         setBoundsDirect(workArea);
         break;
     case WindowStateType::Fullscreen:
-        setBoundsDirect(manager->outputBoundsFor(m_window));
+        setBoundsDirect(manager->fullscreenBoundsFor(manager->outputBoundsFor(m_window)));
         break;
     case WindowStateType::Minimized:
         break;

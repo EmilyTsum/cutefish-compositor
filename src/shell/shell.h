@@ -13,6 +13,7 @@
 #include "base/geometry.h"
 #include "base/signal.h"
 #include "base/timer.h"
+#include "display/panel_notch.h"
 
 namespace cutefish::base::dbus {
 class Connection;
@@ -98,6 +99,8 @@ public:
         bool primary = false;
         // Its device pixels: the mode's, which `bounds` times `scale` only rounds to.
         base::Size pixelSize;
+        display::DisplayNotchGeometry notch {};
+        int notchTop = 0;
 
         bool operator==(const Output &) const = default;
     };

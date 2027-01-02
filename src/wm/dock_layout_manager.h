@@ -110,9 +110,11 @@ private:
     Dock *dockFor(Window *window);
     const Dock *dockFor(const Window *window) const;
     void enter(Window *dock, Dock &entry);
+    void updateDocks();
     void updateDock(Window *dock, Dock &entry);
     void updateAutoHideStateNow(Window *dock);
-    DockVisibilityState computeVisibility(const Window *dock, const base::Rect &output) const;
+    DockVisibilityState computeVisibility(const Window *dock, const Dock &entry,
+                                           const base::Rect &output) const;
     DockAutoHideState computeAutoHideState(const Window *dock, const Dock &entry,
                                            const base::Rect &output, bool revealing) const;
     bool isAwayForSession() const { return m_sessionStarting || m_sessionEnding; }

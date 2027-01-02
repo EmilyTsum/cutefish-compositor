@@ -67,6 +67,7 @@ public:
     // Null for a plain action; made on first use and kept until the bar
     // switches.
     ui::Menu *menuAt(size_t row);
+    ui::Menu *overflowMenu(size_t first);
     std::optional<size_t> rowOf(const ui::Menu *menu) const;
     void trigger(size_t row);
 
@@ -85,9 +86,9 @@ public:
     compositor::MenuModel *desktopMainMenu() const { return m_desktopMainMenu.get(); }
 
 private:
-    void buildUserMenu();
+    void buildUserMenu(ui::Menu &menu);
     void retranslate();
-    void fillApplicationMenu();
+    void fillApplicationMenu(ui::Menu &menu);
     void updateDesktop();
     void updateDesktopMenu();
     void updateShown();
@@ -119,6 +120,7 @@ private:
 
     std::unique_ptr<ui::Menu> m_userMenu;
     std::unique_ptr<ui::Menu> m_applicationRowMenu;
+    std::unique_ptr<MenuPopup> m_overflow;
     // By entry id.
     std::map<int32_t, std::unique_ptr<MenuPopup>> m_popups;
     std::vector<base::Subscription> m_subscriptions;

@@ -20,6 +20,7 @@
 #include "base/locale.h"
 #include "core/main_loop.h"
 #include "cutefish/powerprofiles/power_profiles.h"
+#include "display/display_manager.h"
 #include "shell/shell_window.h"
 #include "shell/menubar/clock_format.h"
 #include "shell/menubar/device_usage.h"
@@ -48,15 +49,20 @@ using Panel = MenuBarPanels::Panel;
 static constexpr double kMenuGap = 6;
 static constexpr double kBackgroundAlpha = 0.6;
 
-class MenuBarWindow::Root final : public ui::RowLayout
+class MenuBarWindow::Root final : public ui::View
 {
 public:
     explicit Root(MenuBarWindow *bar)
         : m_bar(bar)
     {
         setName("menubar");
-        setSpacing(0);
+        m_statusSlot = addChild<ui::View>();
+        m_statusSlot->setClipsChildren(true);
+        m_row = m_statusSlot->addChild<ui::RowLayout>();
+        m_row->setSpacing(0);
     }
+
+    ui::RowLayout *row() const { return m_row; }
 
     bool acceptsPointer() const override { return true; }
 
@@ -65,7 +71,19 @@ protected:
 
     void layout() override
     {
-        ui::RowLayout::layout();
+        const auto &notch = m_bar->m_notch;
+        const bool split = notch.autoHeight > 0;
+        const double height = geometry().height;
+        const double end = split ? notch.rightSafeEnd : geometry().width;
+        // Keep the clock anchored at the right edge. Clip the row from
+        // the left so that a long tray cannot paint in the cutout.
+        const double width = std::ceil(m_row->horizontalExtent().preferred);
+        const double start = std::max(double(notch.rightSafeStart), end - width);
+        m_statusSlot->setGeometry({start, 0, std::max(0.0, end - start), height});
+        m_row->setGeometry({end - width - start, 0, width, height});
+        const double left = notch.leftSafeStart;
+        const double limit = split ? notch.leftSafeEnd : start;
+        m_bar->m_menuSlot->setGeometry({left, 0, std::max(0.0, limit - left), height});
         if (ui::Theme::generation() != m_themeGeneration) {
             m_themeGeneration = ui::Theme::generation();
             core::mainLoop()->post([bar = m_bar, alive = std::weak_ptr<bool>(m_bar->m_alive)] {
@@ -84,6 +102,8 @@ protected:
 
 private:
     MenuBarWindow *m_bar;
+    ui::View *m_statusSlot;
+    ui::RowLayout *m_row;
     uint64_t m_themeGeneration = 0;
 };
 
@@ -113,13 +133,9 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
 
     m_menuSlot = m_root->addChild<MenuSlot>();
     m_menuSlot->setName("app-menus");
-    ui::LayoutHints fill;
-    fill.fillWidth = true;
-    fill.fillHeight = true;
-    m_menuSlot->setLayoutHints(fill);
     m_menuSlot->setClipsChildren(true);
 
-    m_recording = m_root->addChild<StopItem>(this);
+    m_recording = m_root->row()->addChild<StopItem>(this);
     m_recording->setName("recording");
     m_recording->setVisible(false);
     m_recording->onClicked = [this](const ui::PointerEvent &) {
@@ -127,7 +143,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         if (onStopRecording)
             onStopRecording();
     };
-    m_agentControl = m_root->addChild<StopItem>(this);
+    m_agentControl = m_root->row()->addChild<StopItem>(this);
     m_agentControl->setName("agent-control");
     m_agentControl->setVisible(false);
     m_agentControl->onClicked = [this](const ui::PointerEvent &) {
@@ -136,7 +152,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
             onStopAgentControl();
     };
 
-    m_statusItems = m_root->addChild<StatusItemsView>(
+    m_statusItems = m_root->row()->addChild<StatusItemsView>(
             this, shell->windowManager() ? shell->windowManager()->statusItems() : nullptr);
     m_statusItems->setName("status-items");
     m_statusItems->onWidthChanged = [this] { layoutRow(); };
@@ -159,12 +175,12 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     trayHost.shortcutText = [shell](const std::string &key, uint32_t modifiers) {
         return shell->shortcutText(key, modifiers, false);
     };
-    m_tray = m_root->addChild<SystemTrayView>(this, &m_menuBar->systemTray(), std::move(trayHost));
+    m_tray = m_root->row()->addChild<SystemTrayView>(this, &m_menuBar->systemTray(), std::move(trayHost));
     m_tray->setName("tray");
     m_tray->onCountChanged = [this] { layoutRow(); };
 
     const auto statusIcon = [this](const char *name, Panel panel, std::optional<MenuBar::Control> control) {
-        StatusIcon *icon = m_root->addChild<StatusIcon>(this);
+        StatusIcon *icon = m_root->row()->addChild<StatusIcon>(this);
         icon->setName(name);
         icon->onClicked = [this, icon, panel, control](const ui::PointerEvent &event) {
             if (event.button == ui::MouseButton::Right && control)
@@ -182,7 +198,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_battery->setIconWidth(BarContext::kIconSize + 6);
     m_control = statusIcon("control", Panel::ControlCenter, std::nullopt);
     m_control->setIconName("control");
-    m_clock = m_root->addChild<ClockItem>(this);
+    m_clock = m_root->row()->addChild<ClockItem>(this);
     m_clock->onClicked = [this](const ui::PointerEvent &) { togglePanel(Panel::NotificationCenter); };
     m_clock->onPreferredWidthChanged = [this] { layoutRow(); };
 
@@ -215,7 +231,33 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_subscriptions.push_back(m_backdrop->changed.connect([this] { updateLook(); }));
     if (bus)
         setDeviceUsage(DeviceUsage::create(&m_shell->tasks()));
-    m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { updateGeometry(); }));
+    m_menuBar->notchDetected = [shell] {
+        const auto *manager = shell->displayManager();
+        return manager && manager->hardware()
+                && std::ranges::any_of(manager->hardware()->displays, [](const auto &display) {
+                       return display.notch.height() > 0;
+                   });
+    };
+    m_menuBar->notchAutoHeight = [shell] {
+        // Shell outputs are ordered primary first, even when avoidance is off.
+        for (const auto &output : shell->outputs()) {
+            if (output.notch.autoHeight > 0)
+                return output.notch.autoHeight;
+        }
+        return 0;
+    };
+    auto *manager = shell->windowManager();
+    const auto applyPolicy = [this, manager] { manager->setMenuBarPolicy(m_menuBar->policy()); };
+    m_subscriptions.push_back(m_menuBar->policyChanged.connect(applyPolicy));
+    m_subscriptions.push_back(manager->notchBarsChanged.connect([this] {
+        updateLook();
+        updatePlateBlur();
+    }));
+    applyPolicy();
+    m_subscriptions.push_back(m_shell->outputsChanged.connect([this] {
+        updateGeometry();
+        updateLook();
+    }));
     m_subscriptions.push_back(m_window->mappedChanged.connect([this] { updateLook(); }));
 
     updateGeometry();
@@ -258,9 +300,13 @@ void MenuBarWindow::updateGeometry()
     const Shell::Output *output = m_shell->output({});
     if (!output)
         return;
+    const int height = std::max(kHeight, output->notchTop);
+    m_notch = output->notchTop ? output->notch : display::DisplayNotchGeometry {};
+    m_tray->setClipsChildren(output->notchTop > 0);
     m_window->setOutput(output->name);
-    m_window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(), output->bounds.width(), kHeight));
-    m_window->setExclusiveZone(wm::ScreenEdge::Top, kHeight);
+    m_window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(), output->bounds.width(), height));
+    m_window->setExclusiveZone(wm::ScreenEdge::Top, height);
+    layoutRow();
     updateStatusItemLimits();
     updatePlateBlur();
 }
@@ -272,7 +318,7 @@ void MenuBarWindow::updateStatusItemLimits()
         return;
     const base::Rect geometry = m_window->geometry();
     items->setBarOrigin(geometry.topLeft());
-    items->setLimits(kHeight, std::max(kHeight, geometry.width() / 3));
+    items->setLimits(geometry.height(), std::max(geometry.height(), geometry.width() / 3));
 }
 
 void MenuBarWindow::setWallpaper(Wallpaper *wallpaper)
@@ -308,7 +354,9 @@ void MenuBarWindow::updateLook()
     const bool opaque = render::opaqueBackdrop().has_value();
     bool light = m_backdrop->isValid() ? m_backdrop->useLightForeground() : dark;
     m_fill = {0, 0, 0, 0};
-    if (opaque) {
+    if (m_shell->windowManager()->hasNotchBar(m_window->geometry())) {
+        light = true;
+    } else if (opaque) {
         m_fill = dark ? ui::Color::rgb(0x202020) : ui::Color::rgb(0xDADADA);
         light = dark;
     } else if (m_menuBar->isBackgroundShown()) {
@@ -360,7 +408,7 @@ void MenuBarWindow::updatePlateBlur()
 {
     if (!m_window || !m_root)
         return;
-    if (m_menuBar->isBackgroundShown()) {
+    if (m_menuBar->isBackgroundShown() && !m_shell->windowManager()->hasNotchBar(m_window->geometry())) {
         const base::Size size = m_window->geometry().size();
         const ui::RectF bar {0, 0, double(size.width()), double(size.height())};
         if (bar == m_blurPlate)
@@ -468,7 +516,10 @@ void MenuBarWindow::layoutRow()
 {
     if (!m_clock)
         return;
-    const auto preferred = [](ui::View *view, double width) {
+    double remaining = m_notch.rightSafeEnd - m_notch.rightSafeStart;
+    const auto preferred = [&remaining](ui::View *view, double width) {
+        if (view->isVisible())
+            remaining -= width;
         ui::LayoutHints hints;
         hints.preferredWidth = width;
         hints.fillHeight = true;
@@ -477,13 +528,22 @@ void MenuBarWindow::layoutRow()
     };
     preferred(m_recording, m_recording->preferredWidth());
     preferred(m_agentControl, m_agentControl->preferredWidth());
-    m_statusItems->setVisible(m_statusItems->count() > 0);
-    preferred(m_statusItems, m_statusItems->preferredWidth());
-    m_tray->setVisible(m_tray->count() > 0);
-    preferred(m_tray, m_tray->preferredWidth());
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
         preferred(icon, icon->preferredWidth());
     preferred(m_clock, m_clock->preferredWidth());
+
+    // Keep the recording and control indicators reachable even with a long
+    // tray. Only whole tray icons and whole status surfaces are exposed.
+    double trayWidth = m_tray->preferredWidth();
+    if (m_notch.autoHeight) {
+        const double item = SystemTrayView::kItemWidth;
+        trayWidth = std::min(trayWidth, std::floor(std::max(0.0, remaining) / item) * item);
+    }
+    m_tray->setVisible(trayWidth > 0);
+    preferred(m_tray, trayWidth);
+    m_statusItems->setVisible(m_statusItems->count() > 0);
+    preferred(m_statusItems, m_notch.autoHeight ? m_statusItems->widthThatFits(remaining)
+                                                : m_statusItems->preferredWidth());
     m_root->requestLayout();
 }
 
@@ -681,6 +741,7 @@ MenuBarAppMenusHost MenuBarWindow::appMenusHost()
     MenuBarAppMenusHost host;
     host.bar = this;
     host.menuBar = m_menuBar.get();
+    host.split = [this] { return m_notch.autoHeight > 0; };
     host.closePanels = [this] {
         closePanels();
         closeControlMenu();

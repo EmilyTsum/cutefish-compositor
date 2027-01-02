@@ -16,6 +16,7 @@
 
 #include "base/geometry.h"
 #include "compositor/output_scale.h"
+#include "display/panel_notch.h"
 
 namespace cutefish::display {
 
@@ -152,6 +153,7 @@ struct DisplaySnapshot {
     std::vector<DisplayMode> modes;
     std::optional<DisplayMode> currentMode;
     std::optional<DisplayMode> nativeMode;
+    PanelNotchGeometry notch {};
 
     bool isValid() const;
 };
@@ -219,6 +221,7 @@ struct LogicalDisplay {
     compositor::OutputScale scale;
     DisplayRotation rotation = DisplayRotation::Normal;
     bool primary = false;
+    DisplayNotchGeometry notch {};
 
     bool hasDestination(const DisplayId &destination) const
     {

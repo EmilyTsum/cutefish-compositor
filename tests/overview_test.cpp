@@ -1381,6 +1381,26 @@ protected:
     }
 };
 
+TEST_F(MultiOutputOverviewTest, TheDeskStripAndCloseButtonsClearTheNotch)
+{
+    auto primary = logicalDisplay("a", kOutput, true);
+    primary.notch = {34, 20, 420, 580, 980};
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, ++revision, {}, {primary, logicalDisplay("b", kSecondary, false)},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+    makeWindow(base::Rect(100, 100, 300, 200));
+    show();
+    ASSERT_EQ(2u, overview->bars().size());
+    const auto first = overview->bars()[0].desks.front().bounds;
+    EXPECT_EQ(44, first.top());
+    EXPECT_GE(scene::OverviewDeskBarNode::closeButtonRect(first).top(), 34);
+    EXPECT_EQ(10, overview->bars()[1].desks.front().bounds.top());
+    manager.setMenuBarPolicy({.notchHeightOffset = 5});
+    EXPECT_EQ(49, overview->bars()[0].desks.front().bounds.top());
+    manager.setMenuBarPolicy({.notchEnabled = false});
+    EXPECT_EQ(10, overview->bars()[0].desks.front().bounds.top());
+}
+
 TEST_F(MultiOutputOverviewTest, AnOutputGoingOrComingLaysItOutAgain)
 {
     Window *here = makeWindow(base::Rect(100, 100, 500, 400));

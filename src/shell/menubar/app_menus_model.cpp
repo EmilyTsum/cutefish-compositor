@@ -36,8 +36,8 @@ AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerAct
 {
     m_applicationMenu = std::make_unique<ApplicationMenu>(shell->bus(), shell->taskWindows(), shell->tasks(),
                                                           registrar);
-    buildUserMenu();
-    m_applicationRowMenu->onAboutToShow = [this] { fillApplicationMenu(); };
+    buildUserMenu(*m_userMenu);
+    m_applicationRowMenu->onAboutToShow = [this] { fillApplicationMenu(*m_applicationRowMenu); };
     m_userMenu->onClosed = [this] { menuClosed(); };
     m_applicationRowMenu->onClosed = [this] { menuClosed(); };
     m_rowsTimer.setSingleShot(true);
@@ -102,9 +102,8 @@ AppMenusModel::~AppMenusModel()
     m_applicationRowMenu->close();
 }
 
-void AppMenusModel::buildUserMenu()
+void AppMenusModel::buildUserMenu(ui::Menu &menu)
 {
-    ui::Menu &menu = *m_userMenu;
     Shell *shell = m_shell;
     menu.addItem(tr("About"), [shell] { shell->openSettings({"-m", "about"}); });
     menu.addItem(tr("Settings"), [shell] { shell->openSettings(); });
@@ -137,14 +136,13 @@ void AppMenusModel::retranslate()
 {
     m_userMenu->close();
     m_userMenu->clear();
-    buildUserMenu();
+    buildUserMenu(*m_userMenu);
     m_applicationRowMenu->close();
     m_applicationMenu->retranslate();
 }
 
-void AppMenusModel::fillApplicationMenu()
+void AppMenusModel::fillApplicationMenu(ui::Menu &menu)
 {
-    ui::Menu &menu = *m_applicationRowMenu;
     menu.clear();
     ApplicationMenu *application = m_applicationMenu.get();
     // The desktop is always there: it cannot be hidden or quit.
@@ -215,6 +213,7 @@ void AppMenusModel::updateShown()
     }
     clearHeldKey();
     switched();
+    m_overflow.reset();
     previous.clear();
     updateRows();
 }
@@ -398,6 +397,35 @@ ui::Menu *AppMenusModel::menuAt(size_t row)
         popup->onClosed = [this] { menuClosed(); };
     }
     return &popup->menu();
+}
+
+ui::Menu *AppMenusModel::overflowMenu(size_t first)
+{
+    if (first >= m_rows.size())
+        return nullptr;
+
+    m_overflow = std::make_unique<MenuPopup>(m_shown, [shell = m_shell](const std::string &key, uint32_t modifiers) {
+        return shell->shortcutText(key, modifiers, true);
+    });
+    ui::Menu &menu = m_overflow->menu();
+    menu.onClosed = [this] { menuClosed(); };
+    for (size_t i = first; i < m_rows.size(); ++i) {
+        const Row &row = m_rows[i];
+        if (row.kind == Kind::User) {
+            buildUserMenu(*menu.addSubmenu(tr("User")));
+        } else if (row.kind == Kind::Application && row.id < 0) {
+            fillApplicationMenu(*menu.addSubmenu(row.title));
+        } else {
+            if (hasMenu(i))
+                m_overflow->addSubmenu(row.title, row.id);
+            else
+                menu.addItem(row.title, [this, i] { trigger(i); });
+            const auto *item = m_shown ? m_shown->item(row.id) : nullptr;
+            menu.setItemEnabled(i - first, item && item->enabled);
+        }
+        menu.setItemMaximumWidth(i - first, 320);
+    }
+    return &menu;
 }
 
 std::optional<size_t> AppMenusModel::rowOf(const ui::Menu *menu) const

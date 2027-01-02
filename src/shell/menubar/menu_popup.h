@@ -31,6 +31,9 @@ public:
     using ShortcutText = std::function<std::string(const std::string &key, uint32_t modifiers)>;
 
     MenuPopup(compositor::MenuModel *menu, int32_t id, ShortcutText shortcutText = {});
+    // A shell-provided root with individual exported menus as submenus.
+    MenuPopup(compositor::MenuModel *menu, ShortcutText shortcutText);
+    void addSubmenu(const std::string &title, int32_t id);
     ~MenuPopup();
 
     MenuPopup(const MenuPopup &) = delete;
@@ -53,7 +56,7 @@ private:
     static void refill(const std::shared_ptr<State> &state, int32_t id);
     static void update(const std::shared_ptr<State> &state, int32_t id);
 
-    int32_t m_id;
+    int32_t m_id = -1;
     std::shared_ptr<State> m_state;
     std::unique_ptr<ui::Menu> m_menu;
     std::vector<base::Subscription> m_subscriptions;

@@ -101,7 +101,8 @@ private:
     void reloadAppearance();
     void restrip(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture);
     // The bar's height in device pixels on an output of `size` at `deviceSize`.
-    static int barRowsFor(const base::Size &size, const base::Size &deviceSize);
+    static int barRowsFor(const base::Size &size, const base::Size &deviceSize,
+                          int height = BarBackdrop::kBarHeight);
     static std::string sampleKey(const std::string &path, const base::Size &size, int barRows);
 
     Shell *m_shell;

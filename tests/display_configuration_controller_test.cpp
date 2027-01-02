@@ -268,6 +268,31 @@ TEST(DisplayConfigurationController, ImmediateChangePersistsWithoutPreviewOrOwne
     EXPECT_EQ(fixture.manager.applied()->revision, 8u);
 }
 
+TEST(DisplayConfigurationController, RescalesOnlyTheInternalPanelsNotch)
+{
+    Fixture fixture;
+    auto hardware = fixture.snapshot;
+    hardware.topologyGeneration++;
+    auto &panel = hardware.displays.front();
+    panel.connectionType = display::DisplayConnectionType::Internal;
+    panel.notch.cutout = {805, 0, 310, 58};
+    fixture.delegate.setSnapshot(hardware);
+    ASSERT_TRUE(fixture.manager.installHardware(hardware));
+    ASSERT_TRUE(fixture.manager.installApplied(applied(hardware)));
+
+    auto change = request(hardware);
+    change.displays.front().scale = *compositor::OutputScale::fromNumerator(210);
+    fixture.controller->apply(change, ":1.20", 0);
+    ASSERT_EQ(fixture.manager.applied()->revision, 8u);
+    EXPECT_EQ(33, fixture.manager.display(id("internal"))->notch.autoHeight);
+    EXPECT_EQ(0, fixture.manager.display(id("external"))->notch.autoHeight);
+    change.base.appliedRevision = 8;
+    change.displays.front().scale = *compositor::OutputScale::fromNumerator(180);
+    fixture.controller->apply(change, ":1.20", 0);
+    ASSERT_EQ(fixture.manager.applied()->revision, 9u);
+    EXPECT_EQ(39, fixture.manager.display(id("internal"))->notch.autoHeight);
+}
+
 TEST(DisplayConfigurationController, ModeChangesPublishSelectedModeAndRevertToPreviousSelection)
 {
     Fixture fixture;

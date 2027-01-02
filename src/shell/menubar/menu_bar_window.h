@@ -38,7 +38,7 @@ class Wallpaper;
 class MenuBarWindow : public Component, public BarContext, public MenuBarLevelItems
 {
 public:
-    static constexpr int kHeight = 32;
+    static constexpr int kHeight = wm::MenuBarPolicy::kHeight;
 
     MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar);
     ~MenuBarWindow() override;
@@ -119,6 +119,7 @@ private:
     std::unique_ptr<ShellWindow> m_window;
     Root *m_root = nullptr;
     ui::View *m_menuSlot = nullptr;
+    display::DisplayNotchGeometry m_notch;
     MenuBarAppMenus *m_appMenus = nullptr;
     StopItem *m_recording = nullptr;
     StopItem *m_agentControl = nullptr;

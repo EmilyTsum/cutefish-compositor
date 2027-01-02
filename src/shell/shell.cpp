@@ -273,7 +273,8 @@ void Shell::updateOutputs()
             outputs.push_back({logical.waylandName, logical.bounds, logical.scale.value(), logical.primary,
                                logical.destinations.empty()
                                        ? base::Size()
-                                       : applied.pixelSize(logical, logical.destinations.front())});
+                                       : applied.pixelSize(logical, logical.destinations.front()),
+                               logical.notch, windowManager()->notchTopFor(logical.bounds)});
         }
     }
     if (outputs.empty()) {

@@ -97,6 +97,19 @@ TEST_F(OverlayCandidateTest, AFullscreenOpaqueSurfaceTakesThePrimaryPlane)
     EXPECT_TRUE(plan.overlays.empty());
 }
 
+TEST_F(OverlayCandidateTest, ANotchBarRequiresCompositionOnlyOnItsOwnOutput)
+{
+    addSurface(m_scene.root(), base::Rect(kOutputSize));
+    auto *bar = m_scene.root()->addChild(std::make_unique<scene::FullscreenBarNode>());
+    bar->setGeometry({1920, 0, 1440, 34});
+    EXPECT_TRUE(propose().hasDirectScanout());
+    bar->setGeometry({0, 0, 1920, 34});
+    addSurface(m_scene.root(), {200, 200, 640, 480});
+    EXPECT_TRUE(propose().isEmpty());
+    bar->setVisible(false);
+    EXPECT_FALSE(propose().isEmpty());
+}
+
 TEST_F(OverlayCandidateTest, ATranslucentFullscreenSurfaceIsNotScannedOut)
 {
     addSurface(m_scene.root(), base::Rect(base::Point(0, 0), kOutputSize), /*opaque=*/false);
