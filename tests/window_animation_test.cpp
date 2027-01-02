@@ -2236,3 +2236,78 @@ TEST(WindowAnimation, CachedSnapshotInvalidatesWhenOutputColorDescriptionChanges
     scene.render(renderer);
     EXPECT_EQ(countKind(renderer, "fill"), 0);
 }
+
+TEST(WindowAnimation, DirectPresentedSetsAndRestoresSurfaceSourceColorDescription)
+{
+    class ColorCaptureRenderer : public SnapshotRenderer
+    {
+    public:
+        std::vector<std::optional<core::ColorDescription>> drawnSourceColors;
+        int trilinearCalls = 0;
+
+        void enableTrilinearFiltering(render::Texture *) override { ++trilinearCalls; }
+
+        void drawTextureF(render::Texture *texture, const base::RectF &target,
+                          float alpha) override
+        {
+            drawnSourceColors.push_back(sourceColorDescription);
+            SnapshotRenderer::drawTextureF(texture, target, alpha);
+        }
+
+        void drawTextureMappedRects(render::Texture *texture,
+                                    const std::vector<render::MappedTextureRect> &rects,
+                                    float alpha) override
+        {
+            drawnSourceColors.push_back(sourceColorDescription);
+            SnapshotRenderer::drawTextureMappedRects(texture, rects, alpha);
+        }
+    };
+
+    const base::Rect screen(0, 0, 1000, 800);
+    scene::Scene scene;
+    scene.setSize(screen.size());
+    auto *node = static_cast<Animation *>(scene.root()->addChild(std::make_unique<Animation>()));
+    node->setGeometry({0, 0, 800, 600});
+    node->finish();
+
+    auto *surface = static_cast<scene::SurfaceNode *>(
+            node->addChild(std::make_unique<scene::SurfaceNode>()));
+    surface->setGeometry({0, 0, 800, 600});
+    surface->setTexture(std::make_shared<SnapshotTexture>(base::Size(800, 600)));
+
+    auto hdrColor = core::ColorDescription::bt2020();
+    hdrColor.transferFunction = core::TransferFunction::St2084Pq;
+    hdrColor.referenceLuminance = 203.0f;
+    hdrColor.maxLuminance = 1000.0f;
+    surface->setColorDescription(hdrColor);
+
+    ColorCaptureRenderer renderer;
+    renderer.setOutputContext({"out", screen, screen.size(), 1, 0, 1});
+    const auto priorColor = core::ColorDescription::displayP3();
+    renderer.sourceColorDescription = priorColor;
+
+    Animation::Presentation presentation;
+    presentation.bounds = base::RectF(0, 0, 160, 120);
+    presentation.directIfUncached = true;
+
+    // Identity texture mapping path (drawTextureF).
+    node->renderPresented(renderer, presentation);
+    ASSERT_EQ(renderer.drawnSourceColors.size(), 1u);
+    ASSERT_TRUE(renderer.drawnSourceColors[0].has_value());
+    EXPECT_TRUE(renderer.drawnSourceColors[0]->effectivelyEquals(hdrColor));
+    ASSERT_TRUE(renderer.sourceColorDescription.has_value());
+    EXPECT_TRUE(renderer.sourceColorDescription->effectivelyEquals(priorColor));
+    EXPECT_EQ(renderer.trilinearCalls, 0);
+
+    // Non-identity texture mapping path (drawTextureMappedRects).
+    renderer.drawnSourceColors.clear();
+    base::AffineTransform mapped;
+    mapped.scale(0.5, 0.5);
+    surface->setTextureMapping(mapped);
+    node->renderPresented(renderer, presentation);
+    ASSERT_EQ(renderer.drawnSourceColors.size(), 1u);
+    ASSERT_TRUE(renderer.drawnSourceColors[0].has_value());
+    EXPECT_TRUE(renderer.drawnSourceColors[0]->effectivelyEquals(hdrColor));
+    ASSERT_TRUE(renderer.sourceColorDescription.has_value());
+    EXPECT_TRUE(renderer.sourceColorDescription->effectivelyEquals(priorColor));
+}

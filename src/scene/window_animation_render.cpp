@@ -475,8 +475,17 @@ void WindowAnimation::drawDirectPresented(render::Renderer &renderer,
                 const base::RectF target = mapRect(base::RectF(absGeom));
                 if (renderer.drawsInto(target.toEnclosingRect())) {
                     renderer.waitFence(surface->acquireFence());
-                    if (downscaled)
+                    const auto tf = surface->colorDescription().transferFunction;
+                    if (downscaled
+                        && (tf == core::TransferFunction::Srgb
+                            || tf == core::TransferFunction::Gamma22))
                         renderer.enableTrilinearFiltering(surface->texture());
+                    struct RestoreSourceColor {
+                        render::Renderer &renderer;
+                        std::optional<core::ColorDescription> previous;
+                        ~RestoreSourceColor() { renderer.sourceColorDescription = previous; }
+                    } restoreColor {renderer, renderer.sourceColorDescription};
+                    renderer.sourceColorDescription = surface->colorDescription();
                     const float alpha = surface->alpha() * renderer.opacityScale;
                     if (surface->textureMapping().isIdentity()) {
                         renderer.drawTextureF(surface->texture(), target, alpha);
