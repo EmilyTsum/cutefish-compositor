@@ -17,11 +17,11 @@ SurfaceNode::~SurfaceNode() = default;
 
 void SurfaceNode::setTexture(std::shared_ptr<render::Texture> texture)
 {
-    const bool mappingChanged = bool(m_texture) != bool(texture);
+    const bool textureChanged = m_texture != texture;
     m_texture = std::move(texture);
     if (m_texture)
         m_texture->contentOpaque = m_opaque;
-    if (mappingChanged)
+    if (textureChanged)
         notifyChanged();
 }
 

@@ -1064,7 +1064,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_renderer->cancelFrame();
     } else {
         // Plane promotion changes pixels without changing scene revisions.
-        if (retry || planes.size() > 1 || m_scanoutFrame.planes.size() > 1) {
+        if (retry || planes.size() > 1 || m_scanoutFrame.planes.size() > 1
+            || m_pendingFrame.planes.size() > 1) {
             const auto viewport = m_renderer->outputContext().logicalViewport;
             m_renderer->prepareDamage(viewport.isEmpty() ? base::Rect(size()) : viewport,
                                       {});

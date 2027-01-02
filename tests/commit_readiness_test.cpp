@@ -412,4 +412,68 @@ TEST_F(CommitReadinessTest, AnAcquirePointIsWaitedForUntilItSignals)
     }));
 }
 
+TEST_F(CommitReadinessTest, DestroyingChildDuringHeldDrainStillDrainsParentCommit)
+{
+    std::unique_ptr<Surface> child = m_compositor.createSurface();
+    std::unique_ptr<SubSurface> sub = SubSurface::create(child.get(), m_surface.get());
+
+    class DestroyChildObserver final : public SurfaceObserver
+    {
+    public:
+        DestroyChildObserver(std::unique_ptr<SubSurface> &sub, std::unique_ptr<Surface> &child)
+            : m_sub(sub)
+            , m_child(child)
+        {
+            m_child->addSurfaceObserver(this);
+        }
+
+        ~DestroyChildObserver() override
+        {
+            if (m_child)
+                m_child->removeSurfaceObserver(this);
+        }
+
+        void onSurfaceDestroying(Surface *surface) override
+        {
+            surface->removeSurfaceObserver(this);
+        }
+
+        void onSurfaceCommit(Surface *) override
+        {
+            m_sub.reset();
+            m_child.reset();
+        }
+
+    private:
+        std::unique_ptr<SubSurface> &m_sub;
+        std::unique_ptr<Surface> &m_child;
+    };
+
+    DestroyChildObserver observer(sub, child);
+
+    FakeFence childFence;
+    commitFenced(child.get(), childFence);
+    ASSERT_EQ(1u, child->heldCommitCount());
+
+    auto parentBuffer = std::make_shared<FencedBuffer>();
+    m_surface->attach(parentBuffer, base::Point());
+    m_surface->requestFrameCallback([this](std::optional<uint32_t> time) {
+        m_fired.push_back(time);
+    });
+    m_surface->commit();
+    ASSERT_EQ(1u, m_surface->heldCommitCount());
+
+    childFence.signal();
+    ASSERT_TRUE(waitFor([&] {
+        return m_surface->heldCommitCount() == 0;
+    }));
+    EXPECT_EQ(nullptr, child.get());
+    EXPECT_EQ(parentBuffer, m_surface->buffer());
+
+    m_compositor.frameSubmitted();
+    m_compositor.frameDrawn(42);
+    ASSERT_EQ(1u, m_fired.size());
+    EXPECT_EQ(42u, m_fired.front());
+}
+
 } // namespace

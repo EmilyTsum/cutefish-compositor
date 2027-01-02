@@ -2072,3 +2072,63 @@ TEST_F(DrmOutputTest, DpmsWakeWhileLockedComesBackSecureFromItsFirstFrame)
     EXPECT_TRUE(found) << "the overlay plane survived the wake";
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
 }
+
+TEST_F(DrmOutputTest, OverlayToCompositedWhileOverlayPendingRepaintsPrimaryPlane)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0, 0);
+
+    auto *backgroundSurface = surface;
+    surface = wl_compositor_create_surface(factory);
+    int fd = testsupport::makeMemfd(256);
+    ASSERT_GE(fd, 0);
+    auto *pool = wl_shm_create_pool(shm, fd, 256);
+    close(fd);
+    auto *overlayBuffer = wl_shm_pool_create_buffer(pool, 0, 8, 8, 32, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    wl_surface_attach(surface, overlayBuffer, 0, 0);
+    update();
+    compositor.updateTextures(*egl);
+    compositor.surfaces().back()->reparentNode(compositor.surfaceContainer());
+    compositor.surfaces().back()->setPosition({0, 0});
+    auto *top = compositor.surfaces().back()->node();
+    const std::array<uint8_t, 4> blue {30, 90, 180, 255};
+    const std::vector<uint8_t> color = solidRgba(base::Size(8, 8), blue);
+    top->setTexture(egl->createTexture(base::Size(8, 8), color.data()));
+    storage = std::make_shared<ScanoutStorage>(base::Size(8, 8));
+    top->setScanoutBuffer(storage);
+
+    // Frame 1 promotes `top` to an overlay plane and stays in m_pendingFrame (no flip(1) yet).
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_EQ(drm->overlayFrames(), 1u);
+
+    // Drop `top` back to composition while Frame 1 is still pending, damaging only outside `top`.
+    bool rendered = false;
+    std::array<uint8_t, 4> sample {};
+    drm->setRenderCallback([&](render::Renderer &renderer, uint64_t) {
+        scene.render(renderer);
+        uint8_t pixel[4] = {};
+        glReadPixels(2, 13, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        sample = {pixel[0], pixel[1], pixel[2], pixel[3]};
+        rendered = true;
+    });
+
+    top->setScanoutBuffer(nullptr);
+    wl_surface_damage(backgroundSurface, 12, 12, 1, 1);
+    wl_surface_commit(backgroundSurface);
+    ASSERT_GE(roundtrip(), 0);
+
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] {
+        return rendered;
+    }, std::chrono::seconds(1)));
+    EXPECT_EQ(sample, blue);
+
+    drm->setRenderCallback({});
+    wl_surface_destroy(surface);
+    wl_buffer_destroy(overlayBuffer);
+    surface = backgroundSurface;
+    ASSERT_GE(roundtrip(), 0);
+}

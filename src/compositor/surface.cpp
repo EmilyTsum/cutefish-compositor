@@ -606,9 +606,9 @@ void Surface::holdCommit(std::unique_ptr<CommitRequest> request)
 
 void Surface::applyReadyCommits()
 {
-    const auto alive = m_lifetime;
-    while (*alive) {
-        Surface *surface = rootSurface()->oldestHeldCommit();
+    const auto rootAlive = rootSurface()->lifetimeToken();
+    while (*rootAlive) {
+        Surface *surface = (*rootAlive)->oldestHeldCommit();
         if (!surface || !surface->m_heldCommits.front()->isReady())
             return;
         std::unique_ptr<CommitRequest> request = std::move(surface->m_heldCommits.front());
