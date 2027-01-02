@@ -52,7 +52,19 @@ HdrPixelFormat negotiateHdrPixelFormat(const HdrOutputCapabilities &capabilities
     if (capabilities.fp16LinearInPq && capabilities.eglFp16
         && supports(capabilities, DRM_FORMAT_ABGR16161616F))
         return HdrPixelFormat::ExtendedLinearFp16;
-    if (supports(capabilities, DRM_FORMAT_ARGB2101010))
+    if (capabilities.egl10Bit && supports(capabilities, DRM_FORMAT_ARGB2101010))
+        return HdrPixelFormat::Pq10Bit;
+    return HdrPixelFormat::Sdr;
+}
+
+HdrPixelFormat activeHdrPixelFormat(uint32_t scanoutFormat,
+                                    const HdrOutputCapabilities &capabilities)
+{
+    if (scanoutFormat == DRM_FORMAT_ABGR16161616F && capabilities.fp16LinearInPq
+        && supports(capabilities, DRM_FORMAT_ABGR16161616F))
+        return HdrPixelFormat::ExtendedLinearFp16;
+    if (scanoutFormat == DRM_FORMAT_ARGB2101010
+        && supports(capabilities, DRM_FORMAT_ARGB2101010))
         return HdrPixelFormat::Pq10Bit;
     return HdrPixelFormat::Sdr;
 }
@@ -115,14 +127,30 @@ core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabil
                                             bool active,
                                             const core::ColorDescription &sdrDescription)
 {
+    return hdrOutputDescription(capabilities, negotiateHdrPixelFormat(capabilities), active,
+                                sdrDescription);
+}
+
+core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabilities,
+                                            HdrPixelFormat activeFormat,
+                                            bool active,
+                                            const core::ColorDescription &sdrDescription)
+{
     if (!active)
         return sdrDescription;
     core::ColorDescription description = sdrDescription;
     description.primaries = core::ColorPrimaries::bt2020();
     description.namedPrimaries = core::NamedPrimaries::Bt2020;
-    description.transferFunction = capabilities.fp16LinearInPq && capabilities.eglFp16
-            ? core::TransferFunction::Linear
-            : core::TransferFunction::St2084Pq;
+    switch (activeFormat) {
+    case HdrPixelFormat::ExtendedLinearFp16:
+        description.transferFunction = core::TransferFunction::Linear;
+        break;
+    case HdrPixelFormat::Pq10Bit:
+        description.transferFunction = core::TransferFunction::St2084Pq;
+        break;
+    case HdrPixelFormat::Sdr:
+        return sdrDescription;
+    }
     description.minLuminance = 0.005f;
     description.maxLuminance = 10000.0f;
     description.referenceLuminance = capabilities.pqReferenceLuminance > 0

@@ -9,6 +9,7 @@ uniform float uSrcPower;
 uniform int uDstTf;
 uniform float uDstPower;
 uniform float uSrcReference;
+uniform float uSrcMaxLuminance;
 uniform float uDstReference;
 uniform float uDstMaxLuminance;
 
@@ -56,7 +57,10 @@ vec3 applyEotf(vec3 c, int tf, float power) {
     if (tf == 5) {
         vec3 low = c * c / 3.0;
         vec3 high = (exp((c - vec3(0.5599107)) / vec3(0.17883277)) + vec3(0.28466892)) / 12.0;
-        return mix(high, low, step(c, vec3(0.5))) * (1000.0 / max(uSrcReference, 0.001));
+        vec3 scene = mix(high, low, step(c, vec3(0.5)));
+        float ys = dot(scene, vec3(0.2627, 0.6780, 0.0593));
+        float ootf = ys > 0.0 ? pow(ys, 0.2) : 0.0;
+        return scene * ootf * (1000.0 / max(uSrcReference, 0.001));
     }
     return safePow(c, max(power, 1e-4));
 }
@@ -76,7 +80,10 @@ vec3 applyInvEotf(vec3 c, int tf, float power) {
                    / (vec3(1.0) + vec3(18.6875) * p), vec3(78.84375));
     }
     if (tf == 5) {
-        vec3 scene = clamp(c * max(uDstReference, 0.001) / 1000.0, 0.0, 1.0);
+        vec3 display = max(c * max(uDstReference, 0.001) / 1000.0, vec3(0.0));
+        float yd = dot(display, vec3(0.2627, 0.6780, 0.0593));
+        float invOotf = yd > 0.0 ? pow(yd, (1.0 - 1.2) / 1.2) : 0.0;
+        vec3 scene = clamp(display * invOotf, 0.0, 1.0);
         vec3 low = sqrt(3.0 * scene);
         vec3 high = vec3(0.17883277)
                 * log(max(12.0 * scene - vec3(0.28466892), vec3(1e-7)))
@@ -87,10 +94,19 @@ vec3 applyInvEotf(vec3 c, int tf, float power) {
 }
 
 vec3 toneMap(vec3 c) {
+    float srcHeadroom = max(uSrcMaxLuminance / max(uSrcReference, 0.001), 1.0);
     float headroom = max(uDstMaxLuminance / max(uDstReference, 0.001), 1.0);
-    vec3 x = c / headroom;
-    return mix(headroom * x / (1.0 + max(x - vec3(1.0), vec3(0.0))), c,
-               step(c, vec3(1.0)));
+    bool needsToneMap = srcHeadroom > headroom + 1e-4 || (uSrcTf == 2 && uDstTf != 2);
+    if (!needsToneMap)
+        return c;
+    float peakChannel = max(max(c.r, c.g), max(c.b, 0.0));
+    float knee = 0.8 * headroom;
+    if (peakChannel <= knee)
+        return c;
+    float span = headroom - knee;
+    float excess = peakChannel - knee;
+    float mapped = knee + span * excess / (excess + span);
+    return c * (mapped / max(peakChannel, 1e-6));
 }
 
 void shade() {

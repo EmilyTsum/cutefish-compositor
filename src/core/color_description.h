@@ -122,6 +122,7 @@ struct ColorConversion {
     TransferFunction targetTf = TransferFunction::Srgb;
     float targetPower = 2.2f;
     float sourceReferenceLuminance = 80.0f;
+    float sourceMaxLuminance = 80.0f;
     float targetReferenceLuminance = 80.0f;
     float targetMaxLuminance = 80.0f;
 

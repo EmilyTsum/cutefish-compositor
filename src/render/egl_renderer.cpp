@@ -51,6 +51,11 @@ EglRenderer::~EglRenderer()
     m_externalProgram.reset();
 }
 
+bool EglRenderer::supportsScanoutFormat(uint32_t format) const
+{
+    return m_context && m_context->supportsScanoutFormat(format);
+}
+
 std::unique_ptr<EglRenderer> EglRenderer::create(gbm_device *device, uint32_t format)
 {
     auto context = EglContext::create(device, format);
@@ -59,9 +64,14 @@ std::unique_ptr<EglRenderer> EglRenderer::create(gbm_device *device, uint32_t fo
     return std::unique_ptr<EglRenderer>(new EglRenderer(std::move(context), device));
 }
 
-std::unique_ptr<EglRenderTarget> EglRenderer::createTarget(gbm_surface *surface, const base::Size &size)
+std::unique_ptr<EglRenderTarget> EglRenderer::createTarget(gbm_surface *surface,
+                                                           const base::Size &size,
+                                                           uint32_t format)
 {
-    auto target = EglRenderTarget::create(m_context->display(), m_context->config(), surface, size);
+    EGLConfig config = format ? m_context->chooseConfig(format) : m_context->config();
+    if (!config)
+        return nullptr;
+    auto target = EglRenderTarget::create(m_context->display(), config, surface, size);
     if (!target || !m_context->makeCurrent(target->eglSurface()))
         return nullptr;
     if (!m_colorProgram && !initPrograms()) {
@@ -148,6 +158,7 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
     uniforms.dstTf = program.uniform("uDstTf");
     uniforms.dstPower = program.uniform("uDstPower");
     uniforms.srcReference = program.uniform("uSrcReference");
+    uniforms.srcMaxLuminance = program.uniform("uSrcMaxLuminance");
     uniforms.dstReference = program.uniform("uDstReference");
     uniforms.dstMaxLuminance = program.uniform("uDstMaxLuminance");
     // The sampler always reads unit 0.

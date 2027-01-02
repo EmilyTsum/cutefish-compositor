@@ -104,6 +104,12 @@ public:
     bool setHdrOutput(bool active, uint32_t metadataBlob = 0);
 
     bool hdrOutputActive() const { return m_hdrActive; }
+    bool consumeHdrRejection()
+    {
+        const bool rejected = m_hdrRejected;
+        m_hdrRejected = false;
+        return rejected;
+    }
 
     // Cached on the buffer; zero when this device cannot scan it out.
     uint32_t framebufferFor(render::ScanoutBuffer &buffer, uint32_t *format, uint64_t *modifier);
@@ -143,6 +149,7 @@ private:
     bool m_colorRejected = false;
     bool m_hdrActive = false;
     bool m_hdrPending = false;
+    bool m_hdrRejected = false;
     uint32_t m_hdrMetadataBlob = 0;
     uint64_t m_testFailures = 0;
     uint64_t m_importFailures = 0;

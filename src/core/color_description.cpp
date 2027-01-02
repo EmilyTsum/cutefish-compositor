@@ -280,8 +280,13 @@ ColorConversion ColorConversion::between(const ColorDescription &source,
     result.targetTf = target.transferFunction;
     result.targetPower = target.transferPower;
     result.sourceReferenceLuminance = finitePositive(source.referenceLuminance, 80.0f);
+    result.sourceMaxLuminance = std::max(finitePositive(source.maxLuminance,
+                                                        result.sourceReferenceLuminance),
+                                         result.sourceReferenceLuminance);
     result.targetReferenceLuminance = finitePositive(target.referenceLuminance, 80.0f);
-    result.targetMaxLuminance = finitePositive(target.maxLuminance, result.targetReferenceLuminance);
+    result.targetMaxLuminance = std::max(finitePositive(target.maxLuminance,
+                                                        result.targetReferenceLuminance),
+                                         result.targetReferenceLuminance);
 
     if (source.effectivelyEquals(target)) {
         result.isNoop = true;
@@ -315,25 +320,89 @@ std::array<float, 3> ColorConversion::apply(float r, float g, float b) const
 {
     if (isNoop)
         return {r, g, b};
-    const float lr = applyEotf(r, sourceTf, sourcePower);
-    const float lg = applyEotf(g, sourceTf, sourcePower);
-    const float lb = applyEotf(b, sourceTf, sourcePower);
+    auto hlgInverseOetf = [](float signal) {
+        if (!std::isfinite(signal))
+            return 0.0;
+        const double a = 0.17883277;
+        const double b = 1.0 - 4.0 * a;
+        const double c = 0.5 - a * std::log(4.0 * a);
+        const double e = std::clamp(static_cast<double>(signal), 0.0, 1.0);
+        return e <= 0.5 ? e * e / 3.0 : (std::exp((e - c) / a) + b) / 12.0;
+    };
+    auto hlgOetf = [](double scene) {
+        const double a = 0.17883277;
+        const double b = 1.0 - 4.0 * a;
+        const double c = 0.5 - a * std::log(4.0 * a);
+        const double s = std::clamp(scene, 0.0, 1.0);
+        const double v = s <= 1.0 / 12.0 ? std::sqrt(3.0 * s)
+                                         : a * std::log(12.0 * s - b) + c;
+        return static_cast<float>(std::clamp(v, 0.0, 1.0));
+    };
+
+    float lr = 0.0f;
+    float lg = 0.0f;
+    float lb = 0.0f;
+    if (sourceTf == TransferFunction::Hlg) {
+        // BT.2100 HLG display EOTF = inverse OETF followed by luminance-dependent
+        // display OOTF (gamma = 1.2 for the 1000 cd/m² reference display).
+        const double sr = hlgInverseOetf(r);
+        const double sg = hlgInverseOetf(g);
+        const double sb = hlgInverseOetf(b);
+        const double ys = 0.2627 * sr + 0.6780 * sg + 0.0593 * sb;
+        const double ootf = ys > 0.0 ? std::pow(ys, 0.2) * 1000.0 : 0.0;
+        lr = static_cast<float>(sr * ootf);
+        lg = static_cast<float>(sg * ootf);
+        lb = static_cast<float>(sb * ootf);
+    } else {
+        lr = applyEotf(r, sourceTf, sourcePower);
+        lg = applyEotf(g, sourceTf, sourcePower);
+        lb = applyEotf(b, sourceTf, sourcePower);
+    }
     const auto dst = matrix.multiply(lr, lg, lb);
     // ColorConversion's linear working space is relative to reference white.
-    // PQ's EOTF is absolute, so normalize its decoded value here and restore
-    // the target reference before encoding.
-    const float sourceScale = sourceTf == TransferFunction::St2084Pq
-            ? 10000.0f / sourceReferenceLuminance
-            : sourceTf == TransferFunction::Hlg ? 1000.0f / sourceReferenceLuminance : 1.0f;
-    const float targetScale = targetTf == TransferFunction::St2084Pq
-            ? targetReferenceLuminance / 10000.0f
-            : targetTf == TransferFunction::Hlg ? targetReferenceLuminance : 1.0f;
-    const float mappedR = toneMapToPeak(dst[0] * sourceScale, 1.0f,
-                                        targetMaxLuminance / targetReferenceLuminance);
-    const float mappedG = toneMapToPeak(dst[1] * sourceScale, 1.0f,
-                                        targetMaxLuminance / targetReferenceLuminance);
-    const float mappedB = toneMapToPeak(dst[2] * sourceScale, 1.0f,
-                                        targetMaxLuminance / targetReferenceLuminance);
+    // PQ and HLG EOTFs return absolute luminance in cd/m², so normalize here.
+    const float sourceScale = (sourceTf == TransferFunction::St2084Pq
+                               || sourceTf == TransferFunction::Hlg)
+            ? 1.0f / sourceReferenceLuminance
+            : 1.0f;
+    const float linearR = dst[0] * sourceScale;
+    const float linearG = dst[1] * sourceScale;
+    const float linearB = dst[2] * sourceScale;
+
+    const float sourceHeadroom = std::max(sourceMaxLuminance / sourceReferenceLuminance, 1.0f);
+    const float targetHeadroom = std::max(targetMaxLuminance / targetReferenceLuminance, 1.0f);
+    const bool needsToneMap = sourceHeadroom > targetHeadroom + 1e-4f
+            || (sourceTf == TransferFunction::Linear && targetTf != TransferFunction::Linear);
+
+    float mappedR = linearR;
+    float mappedG = linearG;
+    float mappedB = linearB;
+    if (needsToneMap) {
+        // Tone-map by max-RGB component and scale all three channels together
+        // so no channel clips while highlight chromaticity stays intact.
+        const float peakChannel = std::max({0.0f, linearR, linearG, linearB});
+        const float mappedPeak =
+                toneMapToPeak(peakChannel, targetReferenceLuminance, targetMaxLuminance);
+        const float ratio = peakChannel > 1e-6f ? mappedPeak / peakChannel : 1.0f;
+        mappedR = linearR * ratio;
+        mappedG = linearG * ratio;
+        mappedB = linearB * ratio;
+    }
+
+    if (targetTf == TransferFunction::Hlg) {
+        const double dr = std::max(0.0, static_cast<double>(mappedR) * targetReferenceLuminance
+                                                / 1000.0);
+        const double dg = std::max(0.0, static_cast<double>(mappedG) * targetReferenceLuminance
+                                                / 1000.0);
+        const double db = std::max(0.0, static_cast<double>(mappedB) * targetReferenceLuminance
+                                                / 1000.0);
+        const double yd = 0.2627 * dr + 0.6780 * dg + 0.0593 * db;
+        const double invOotf = yd > 0.0 ? std::pow(yd, (1.0 - 1.2) / 1.2) : 0.0;
+        return {hlgOetf(dr * invOotf), hlgOetf(dg * invOotf), hlgOetf(db * invOotf)};
+    }
+
+    const float targetScale =
+            targetTf == TransferFunction::St2084Pq ? targetReferenceLuminance : 1.0f;
     return {applyInvEotf(mappedR * targetScale, targetTf, targetPower),
             applyInvEotf(mappedG * targetScale, targetTf, targetPower),
             applyInvEotf(mappedB * targetScale, targetTf, targetPower)};
@@ -376,24 +445,28 @@ float hlgEotf(float signal)
 {
     if (!std::isfinite(signal))
         return 0.0f;
-    constexpr double a = 0.17883277;
-    constexpr double b = 1.0 - 4.0 * a;
-    constexpr double c = 0.5 - a * std::log(4.0 * a);
+    const double a = 0.17883277;
+    const double b = 1.0 - 4.0 * a;
+    const double c = 0.5 - a * std::log(4.0 * a);
     const double e = std::clamp(static_cast<double>(signal), 0.0, 1.0);
     const double scene = e <= 0.5 ? e * e / 3.0 : (std::exp((e - c) / a) + b) / 12.0;
-    // HLG's reference display is 1000 nits. Keep this absolute here so the
-    // caller can scale to its selected reference white.
-    return static_cast<float>(scene * 1000.0);
+    // BT.2100 applies the display OOTF after the scene-linear HLG EOTF. The
+    // reference display is 1000 cd/m², so gamma is 1.2 at the reference peak.
+    const double gamma = 1.2 + 0.42 * std::log10(1000.0 / 1000.0);
+    return static_cast<float>(std::pow(scene, gamma) * 1000.0);
 }
 
 float hlgInverseEotf(float relativeLuminance)
 {
     if (!std::isfinite(relativeLuminance))
         return 0.0f;
-    constexpr double a = 0.17883277;
-    constexpr double b = 1.0 - 4.0 * a;
-    constexpr double c = 0.5 - a * std::log(4.0 * a);
-    const double scene = std::clamp(static_cast<double>(relativeLuminance), 0.0, 1000.0) / 1000.0;
+    const double a = 0.17883277;
+    const double b = 1.0 - 4.0 * a;
+    const double c = 0.5 - a * std::log(4.0 * a);
+    const double gamma = 1.2 + 0.42 * std::log10(1000.0 / 1000.0);
+    const double display = std::clamp(static_cast<double>(relativeLuminance), 0.0, 1000.0)
+            / 1000.0;
+    const double scene = std::pow(display, 1.0 / gamma);
     const double value = scene <= 1.0 / 12.0 ? std::sqrt(3.0 * scene)
                                              : a * std::log(12.0 * scene - b) + c;
     return static_cast<float>(std::clamp(value, 0.0, 1.0));
@@ -414,11 +487,16 @@ float toneMapToPeak(float value, float referenceWhite, float outputPeak)
         return 0.0f;
     const float white = finitePositive(referenceWhite, 80.0f);
     const float peak = std::max(finitePositive(outputPeak, white), white);
-    if (value <= 1.0f)
-        return value;
     const float headroom = peak / white;
-    const float x = value / headroom;
-    return headroom * x / (1.0f + std::max(x - 1.0f, 0.0f));
+    // Smooth C1 highlight shoulder starting at 80% of target headroom. Values
+    // below the knee pass through unchanged; highlights compress monotonically
+    // toward `headroom` without collapsing to a flat ceiling.
+    const float knee = 0.8f * headroom;
+    if (value <= knee)
+        return value;
+    const float span = headroom - knee;
+    const float excess = value - knee;
+    return knee + span * excess / (excess + span);
 }
 
 } // namespace cutefish::core

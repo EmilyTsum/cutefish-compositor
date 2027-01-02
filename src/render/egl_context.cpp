@@ -112,18 +112,21 @@ std::shared_ptr<EglContext> EglContext::createSurfaceless(int alphaSize)
     return context;
 }
 
-bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize, bool highPriority)
+EGLConfig EglContext::chooseConfig(uint32_t format) const
 {
-    m_displayOwner = EglDisplay::acquire(display);
-    if (!m_displayOwner)
-        return false;
-    m_display = display;
-    if (!eglBindAPI(EGL_OPENGL_ES_API))
-        return false;
+    if (m_display == EGL_NO_DISPLAY)
+        return nullptr;
     const bool fp16 = format == DRM_FORMAT_ABGR16161616F;
-    const EGLint channelSize = fp16 ? 16 : 8;
+    if (fp16 && !hasExtension(m_extensions, "EGL_EXT_pixel_format_float"))
+        return nullptr;
+    const bool tenBit = format == DRM_FORMAT_ARGB2101010;
+    const EGLint channelSize = fp16 ? 16 : tenBit ? 10 : 8;
+    const EGLint alphaSize = fp16 ? 16
+            : tenBit              ? 2
+            : format == DRM_FORMAT_ARGB8888 ? 8
+                                            : 0;
     const EGLint attributes[] = {EGL_SURFACE_TYPE,
-                                 alphaSize < 0 ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT,
+                                 EGL_WINDOW_BIT,
                                  EGL_RENDERABLE_TYPE,
                                  EGL_OPENGL_ES2_BIT,
                                  EGL_RED_SIZE,
@@ -133,37 +136,98 @@ bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize, 
                                  EGL_BLUE_SIZE,
                                  channelSize,
                                  EGL_ALPHA_SIZE,
-                                 fp16 ? 16 : std::max(0, alphaSize),
+                                 alphaSize,
+                                 fp16 ? EGL_COLOR_COMPONENT_TYPE_EXT : EGL_NONE,
+                                 fp16 ? EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT : EGL_NONE,
                                  EGL_NONE};
     EGLint count = 0;
     if (!eglChooseConfig(m_display, attributes, nullptr, 0, &count) || !count)
-        return false;
+        return nullptr;
     std::vector<EGLConfig> configs(count);
     if (!eglChooseConfig(m_display, attributes, configs.data(), count, &count))
-        return false;
+        return nullptr;
     for (int i = 0; i < count; ++i) {
         EGLint value = 0;
-        if (eglGetConfigAttrib(m_display, configs[i],
-                               alphaSize < 0 ? EGL_NATIVE_VISUAL_ID : EGL_ALPHA_SIZE, &value)
-            && (alphaSize < 0 ? uint32_t(value) == format : value == alphaSize)) {
-            m_config = configs[i];
-            break;
+        if (eglGetConfigAttrib(m_display, configs[i], EGL_NATIVE_VISUAL_ID, &value)
+            && uint32_t(value) == format) {
+            return configs[i];
         }
     }
-    if (!m_config)
+    return nullptr;
+}
+
+bool EglContext::supportsScanoutFormat(uint32_t format) const
+{
+    if (!format)
+        return false;
+    if (!m_noConfigContext && format != m_format)
+        return false;
+    return chooseConfig(format) != nullptr;
+}
+
+bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize, bool highPriority)
+{
+    m_displayOwner = EglDisplay::acquire(display);
+    if (!m_displayOwner)
+        return false;
+    m_display = display;
+    m_format = format;
+    if (!eglBindAPI(EGL_OPENGL_ES_API))
         return false;
     m_extensions = eglString(m_display, EGL_EXTENSIONS);
     m_eglVendor = eglString(m_display, EGL_VENDOR);
     m_eglVersion = eglString(m_display, EGL_VERSION);
+    if (alphaSize < 0) {
+        m_config = chooseConfig(format);
+    } else {
+        const EGLint attributes[] = {EGL_SURFACE_TYPE,
+                                     EGL_PBUFFER_BIT,
+                                     EGL_RENDERABLE_TYPE,
+                                     EGL_OPENGL_ES2_BIT,
+                                     EGL_RED_SIZE,
+                                     8,
+                                     EGL_GREEN_SIZE,
+                                     8,
+                                     EGL_BLUE_SIZE,
+                                     8,
+                                     EGL_ALPHA_SIZE,
+                                     std::max(0, alphaSize),
+                                     EGL_NONE};
+        EGLint count = 0;
+        if (!eglChooseConfig(m_display, attributes, nullptr, 0, &count) || !count)
+            return false;
+        std::vector<EGLConfig> configs(count);
+        if (!eglChooseConfig(m_display, attributes, configs.data(), count, &count))
+            return false;
+        for (int i = 0; i < count; ++i) {
+            EGLint value = 0;
+            if (eglGetConfigAttrib(m_display, configs[i], EGL_ALPHA_SIZE, &value)
+                && value == alphaSize) {
+                m_config = configs[i];
+                break;
+            }
+        }
+    }
+    if (!m_config)
+        return false;
+    m_noConfigContext =
+            alphaSize < 0 && hasExtension(m_extensions, "EGL_KHR_no_config_context");
+    const EGLConfig contextConfig = m_noConfigContext ? EGL_NO_CONFIG_KHR : m_config;
     if (highPriority && hasExtension(m_extensions, "EGL_IMG_context_priority")) {
         const EGLint highPriorityAttributes[] = {
             EGL_CONTEXT_CLIENT_VERSION, 2,
             EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_HIGH_IMG,
             EGL_NONE
         };
-        m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, highPriorityAttributes);
+        m_context = eglCreateContext(m_display, contextConfig, EGL_NO_CONTEXT,
+                                     highPriorityAttributes);
     }
     if (m_context == EGL_NO_CONTEXT) {
+        const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+        m_context = eglCreateContext(m_display, contextConfig, EGL_NO_CONTEXT, contextAttributes);
+    }
+    if (m_context == EGL_NO_CONTEXT && m_noConfigContext) {
+        m_noConfigContext = false;
         const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
         m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, contextAttributes);
     }
@@ -210,6 +274,7 @@ bool EglContext::makeCurrent(EGLSurface surface)
         m_glExtensions = glString(GL_EXTENSIONS);
         m_glesRenderer = glString(GL_RENDERER);
         m_glesVersion = glString(GL_VERSION);
+        probeFp16ColorBuffer();
         CF_INFO(cfRender).printf("GLES renderer: %s", m_glesRenderer.c_str());
         CF_INFO(cfRender).printf("GLES version: %s", m_glesVersion.c_str());
     }
@@ -231,17 +296,58 @@ bool EglContext::supportsGl(const char *extension) const
     return hasExtension(m_glExtensions, extension);
 }
 
-bool EglContext::supportsFp16ColorBuffer() const
+void EglContext::probeFp16ColorBuffer()
 {
-    EGLint red = 0, green = 0, blue = 0, alpha = 0;
+    m_fp16ColorBuffer = false;
+    if (!supportsGl("GL_EXT_color_buffer_float")
+        && !supportsGl("GL_EXT_color_buffer_half_float"))
+        return;
+    // Drain any stale GL error before probing so our error check only reflects
+    // the FP16 attachment and blend probe.
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    GLint prevTexture = 0;
+    GLint prevFramebuffer = 0;
+    const GLboolean prevBlend = glIsEnabled(GL_BLEND);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTexture);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFramebuffer);
+
+    GLuint texture = 0;
+    GLuint framebuffer = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (complete) {
+        // Verify float blending against the FP16 attachment does not raise a GL error.
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        complete = glGetError() == GL_NO_ERROR;
+    }
+    if (!prevBlend)
+        glDisable(GL_BLEND);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFramebuffer));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTexture));
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &texture);
+    m_fp16ColorBuffer = complete && glGetError() == GL_NO_ERROR;
+}
+
+bool EglContext::supports10BitColorBuffer() const
+{
+    EGLint red = 0, green = 0, blue = 0;
     if (!m_config || !eglGetConfigAttrib(m_display, m_config, EGL_RED_SIZE, &red)
         || !eglGetConfigAttrib(m_display, m_config, EGL_GREEN_SIZE, &green)
-        || !eglGetConfigAttrib(m_display, m_config, EGL_BLUE_SIZE, &blue)
-        || !eglGetConfigAttrib(m_display, m_config, EGL_ALPHA_SIZE, &alpha))
+        || !eglGetConfigAttrib(m_display, m_config, EGL_BLUE_SIZE, &blue))
         return false;
-    return red >= 16 && green >= 16 && blue >= 16 && alpha >= 16
-            && (supportsGl("GL_EXT_color_buffer_float")
-                || supportsGl("GL_EXT_color_buffer_half_float"));
+    return red >= 10 && green >= 10 && blue >= 10;
 }
 
 ScopedEglCurrent::ScopedEglCurrent(EglContext &context)

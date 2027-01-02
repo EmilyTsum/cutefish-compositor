@@ -16,6 +16,7 @@ namespace cutefish::render {
 // premultiplied.
 enum class PixelFormat {
     Rgba8888,
+    Rgba16f,
     Rgbx8888,
     Bgra8888,
     Bgrx8888,
@@ -23,7 +24,8 @@ enum class PixelFormat {
 
 inline bool pixelFormatHasAlpha(PixelFormat format)
 {
-    return format == PixelFormat::Rgba8888 || format == PixelFormat::Bgra8888;
+    return format == PixelFormat::Rgba8888 || format == PixelFormat::Rgba16f
+            || format == PixelFormat::Bgra8888;
 }
 
 // DMA-BUF imports never do: EGL knows the DRM fourcc.

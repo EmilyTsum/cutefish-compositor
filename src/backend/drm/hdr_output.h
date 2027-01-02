@@ -26,6 +26,7 @@ enum class HdrPixelFormat {
 struct HdrOutputCapabilities {
     std::map<uint32_t, std::vector<uint64_t>> primaryFormats;
     bool eglFp16 = false;
+    bool egl10Bit = false;
     bool fp16LinearInPq = false;
     uint32_t pqReferenceLuminance = 203;
     bool hasColorspace = false;
@@ -34,6 +35,8 @@ struct HdrOutputCapabilities {
 
 uint32_t hdrPixelFormat(HdrPixelFormat format);
 HdrPixelFormat negotiateHdrPixelFormat(const HdrOutputCapabilities &capabilities);
+HdrPixelFormat activeHdrPixelFormat(uint32_t scanoutFormat,
+                                    const HdrOutputCapabilities &capabilities);
 
 // Hysteresis is frame based so it is deterministic in both the compositor and
 // unit tests. A single HDR frame enables the mode, while three consecutive SDR
@@ -49,6 +52,13 @@ public:
     bool update(bool visibleHdr);
     bool active() const { return m_active; }
     unsigned sdrFrames() const { return m_sdrFrames; }
+    bool forceSdr()
+    {
+        const bool changed = m_active;
+        m_active = false;
+        m_sdrFrames = 0;
+        return changed;
+    }
 
 private:
     bool m_active = false;
@@ -76,6 +86,10 @@ void addHdrConnectorProperties(AtomicRequest &request, uint32_t connectorId,
                                uint32_t metadataBlob);
 
 core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabilities,
+                                            bool active,
+                                            const core::ColorDescription &sdrDescription);
+core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabilities,
+                                            HdrPixelFormat activeFormat,
                                             bool active,
                                             const core::ColorDescription &sdrDescription);
 

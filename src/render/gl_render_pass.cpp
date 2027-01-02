@@ -143,7 +143,9 @@ std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, 
         glDeleteTextures(1, &name);
         return allocate(context, size, filter, false);
     }
-    return std::make_unique<GlTexture>(name, size, PixelFormat::Rgba8888, GL_TEXTURE_2D, context);
+    return std::make_unique<GlTexture>(name, size,
+                                       useFloat ? PixelFormat::Rgba16f : PixelFormat::Rgba8888,
+                                       GL_TEXTURE_2D, context);
 }
 
 class GlPendingImage : public PendingImage
@@ -242,17 +244,22 @@ ui::Bitmap GlRenderPass::capture(Renderer &renderer, const base::Size &size,
 std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
                                                         const OutputRenderContext &context,
                                                         const base::Size &size,
-                                                        const std::function<void()> &paint)
+                                                        const std::function<void()> &paint,
+                                                        bool allowFloat)
 {
     if (size.isEmpty())
         return nullptr;
     const GLint limit = maxTextureSize();
     if (size.width() > limit || size.height() > limit)
         return nullptr;
-    const bool hdr = !context.colorDescription.isSrgb();
+    const bool hdr = allowFloat && !context.colorDescription.isSrgb();
     auto texture = allocate(m_context, size, GL_NEAREST, hdr);
-    Framebuffer framebuffer(texture->name());
-    if (!framebuffer.complete())
+    auto framebuffer = std::make_unique<Framebuffer>(texture->name());
+    if (!framebuffer->complete() && texture->format() == PixelFormat::Rgba16f) {
+        texture = allocate(m_context, size, GL_NEAREST, false);
+        framebuffer = std::make_unique<Framebuffer>(texture->name());
+    }
+    if (!framebuffer->complete())
         return nullptr;
     ScopedValue viewport(m_viewport);
     ScopedValue offset(m_offset);
@@ -339,7 +346,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
             eglGetProcAddress("glEGLImageTargetTexture2DOES"));
     if (!imageTargetTexture || image == EGL_NO_IMAGE_KHR)
         return false;
-    auto texture = captureTexture(renderer, context, size, paint);
+    auto texture = captureTexture(renderer, context, size, paint, true);
     if (!texture)
         return false;
 
@@ -454,7 +461,15 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     auto *target = dynamic_cast<GlTexture *>(texture.get());
     // Only a texture of this size still holds what lies outside `repaint`.
     base::Rect scissor;
-    if (!target || target->size() != allocation) {
+    const PixelFormat requestedFormat = !renderer.outputContext().colorDescription.isSrgb()
+            && m_context->supportsFp16ColorBuffer()
+            ? PixelFormat::Rgba16f
+            : PixelFormat::Rgba8888;
+    const bool encodingChanged = target
+            && !target->colorDescription.effectivelyEquals(
+                    renderer.outputContext().colorDescription);
+    if (!target || target->size() != allocation || target->format() != requestedFormat
+        || encodingChanged) {
         const bool hdr = !renderer.outputContext().colorDescription.isSrgb();
         texture = allocate(m_context, allocation, GL_LINEAR, hdr);
         target = static_cast<GlTexture *>(texture.get());
@@ -485,6 +500,16 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     }
     glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffers[depth]);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->name(), 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE
+        && target->format() == PixelFormat::Rgba16f) {
+        texture = allocate(m_context, allocation, GL_LINEAR, false);
+        target = static_cast<GlTexture *>(texture.get());
+        target->inverted = true;
+        target->contentPixels = deviceBounds.translated(-coverage.topLeft());
+        scissor = {};
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               target->name(), 0);
+    }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return false;
     ScopedValue sources(m_sources);

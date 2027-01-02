@@ -57,6 +57,8 @@ bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport)
     if (!node || !node->isEffectivelyVisible())
         return false;
     if (const auto *surface = dynamic_cast<const scene::SurfaceNode *>(node)) {
+        if (surface->alpha() <= 0.0f)
+            return false;
         const auto &description = surface->colorDescription();
         const bool transferHdr = description.transferFunction == core::TransferFunction::St2084Pq
                 || description.transferFunction == core::TransferFunction::Hlg;
@@ -65,10 +67,19 @@ bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport)
         if ((transferHdr || extended) && node->absoluteGeometry().intersects(viewport))
             return true;
     }
-    return std::any_of(node->children().begin(), node->children().end(),
-                       [&](const scene::Node *child) {
-                           return visibleHdrContent(child, viewport);
-                       });
+    bool covered = false;
+    // Scene children are painted in order. Walk from the topmost child and
+    // stop considering content below an opaque viewport-covering sibling.
+    for (auto it = node->children().rbegin(); it != node->children().rend(); ++it) {
+        const scene::Node *child = *it;
+        if (covered)
+            continue;
+        if (visibleHdrContent(child, viewport))
+            return true;
+        if (child->isEffectivelyVisible() && child->occludesViewport(viewport))
+            covered = true;
+    }
+    return false;
 }
 
 // How long the outgoing frame may wait for the shell to redraw.
@@ -645,6 +656,19 @@ void DisplayRuntime::bindFrames()
             return !secureContentSettled || secureContentSettled(frameTime);
         });
         const core::ColorDescription baseOutputColor = model->colorDescription;
+        binding.subscriptions.push_back(
+                output->hdrActiveChanged.connect([this, model, output, baseOutputColor] {
+                    model->colorDescription = output->outputColorDescription(baseOutputColor);
+                    auto views = compositor.outputViews();
+                    for (auto &view : views) {
+                        if (view.id == model->displayId) {
+                            view.colorDescription = model->colorDescription;
+                            break;
+                        }
+                    }
+                    compositor.setOutputViews(std::move(views));
+                    cursor.refresh();
+                }));
         output->setKeepCarriedFrame(startupCoverPending);
         output->setCarryOverWhileSecure(carryOverWhileSecure);
         // Before its first modeset, which carries it.
@@ -661,20 +685,10 @@ void DisplayRuntime::bindFrames()
             return scene::proposeOverlays(*scene.root(), size, maxOverlays,
                                           model->scale.value(), model->colorDescription);
         });
-        output->setBeginFrameCallback([this, model, output, baseOutputColor](double frameTime) {
+        output->setBeginFrameCallback([this, model, output](double frameTime) {
             compositor.frameStarted(frameTime);
-            const bool wasHdr = output->hdrActive();
             output->setHdrVisible(visibleHdrContent(
                     scene.root(), base::Rect(model->position, model->logicalSize())));
-            if (wasHdr != output->hdrActive()) {
-                model->colorDescription = output->outputColorDescription(baseOutputColor);
-                std::vector<compositor::Compositor::OutputView> views;
-                views.reserve(outputModels.size());
-                for (const auto *view : outputModels)
-                    views.push_back({view->displayId, logicalBounds(*view), view->scale, view->name,
-                                     view->colorDescription});
-                compositor.setOutputViews(std::move(views));
-            }
             // An output with nothing new that owes no client a frame draws and
             // flips nothing.
             return scene.hasDamage(renderContext(*model, 0))

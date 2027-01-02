@@ -34,13 +34,16 @@ public:
     EGLDisplay display() const { return m_display; }
 
     EGLConfig config() const { return m_config; }
+    EGLConfig chooseConfig(uint32_t format) const;
+    bool supportsScanoutFormat(uint32_t format) const;
 
     bool supports(const char *extension) const;
     bool supportsGl(const char *extension) const;
 
-    // True only when the selected native visual is a 16-bit floating-point
-    // render target and the GLES implementation can render to it.
-    bool supportsFp16ColorBuffer() const;
+    // True when GLES can render to and blend with an offscreen GL_RGBA16F FBO,
+    // probed once independently of the window EGLConfig depth.
+    bool supportsFp16ColorBuffer() const { return m_fp16ColorBuffer; }
+    bool supports10BitColorBuffer() const;
 
     const std::string &renderer() const { return m_glesRenderer; }
 
@@ -49,10 +52,14 @@ public:
 private:
     EglContext() = default;
     bool initialize(EGLDisplay display, uint32_t format, int alphaSize, bool highPriority);
+    void probeFp16ColorBuffer();
     std::shared_ptr<EglDisplay> m_displayOwner;
     EGLDisplay m_display = EGL_NO_DISPLAY;
     EGLConfig m_config = nullptr;
     EGLContext m_context = EGL_NO_CONTEXT;
+    uint32_t m_format = 0;
+    bool m_noConfigContext = false;
+    bool m_fp16ColorBuffer = false;
     std::unique_ptr<EglRenderTarget> m_retirementTarget;
     std::string m_extensions;
     std::string m_glExtensions;

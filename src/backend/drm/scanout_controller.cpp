@@ -126,6 +126,8 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
 
 bool ScanoutController::setHdrOutput(bool active, uint32_t metadataBlob)
 {
+    if (active && !metadataBlob)
+        return false;
     if (m_hdrActive == active && (!active || m_hdrMetadataBlob == metadataBlob))
         return false;
     m_hdrActive = active;
@@ -404,20 +406,13 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
     };
 
     if (!attempt()) {
-        // A driver can still refuse a value for a colour property it lists;
-        // losing the tint beats losing every frame.
         if (m_hdrPending) {
-            const bool hdr = m_hdrActive;
-            const uint32_t metadata = m_hdrMetadataBlob;
             m_hdrActive = false;
             m_hdrMetadataBlob = 0;
-            if (attempt()) {
-                m_hdrPending = false;
-                CF_WARNING(cfDrm) << "The driver refused HDR connector properties; using SDR";
-                return true;
-            }
-            m_hdrActive = hdr;
-            m_hdrMetadataBlob = metadata;
+            m_hdrPending = false;
+            m_hdrRejected = true;
+            CF_WARNING(cfDrm) << "The driver rejected HDR connector properties";
+            return false;
         }
         if (!(modeset || m_colorPending) || m_color.transform.isIdentity())
             return false;

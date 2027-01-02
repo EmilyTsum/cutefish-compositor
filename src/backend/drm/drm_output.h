@@ -208,9 +208,11 @@ public:
     bool hdrActive() const { return m_hdrState.active(); }
     core::ColorDescription outputColorDescription(const core::ColorDescription &sdr) const
     {
-        return hdrOutputDescription(m_hdrCapabilities, m_hdrState.active(), sdr);
+        return hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat, m_hdrState.active(),
+                                    sdr);
     }
-    HdrPixelFormat hdrPixelFormat() const { return negotiateHdrPixelFormat(m_hdrCapabilities); }
+    HdrPixelFormat hdrPixelFormat() const { return m_activeHdrFormat; }
+    uint32_t scanoutFormat() const { return m_scanoutFormat; }
 
     // Frames drawn before a session transition began must not complete it.
     void withdrawSecurePresentation();
@@ -285,6 +287,7 @@ public:
     // Monotonic nanoseconds.
     base::Signal<uint64_t, uint64_t> imagePresented;
     base::Signal<uint64_t> frameDiscarded;
+    base::Signal<> hdrActiveChanged;
     // The last thing the destructor does; the output still answers.
     base::Signal<> destroyed;
 
@@ -352,6 +355,7 @@ private:
     std::unique_ptr<render::EglRenderTarget> m_target;
 
     uint32_t m_modeBlobId = 0;
+    uint32_t m_scanoutFormat = 0;
 
     // Scanning out now; released only once KMS has moved on.
     gbm_bo *m_scanoutBuffer = nullptr;
@@ -366,7 +370,11 @@ private:
 
     std::unique_ptr<ScanoutController> m_scanout;
     HdrOutputCapabilities m_hdrCapabilities;
+    HdrPixelFormat m_activeHdrFormat = HdrPixelFormat::Sdr;
     HdrOutputState m_hdrState;
+    bool m_hdrRejected = false;
+    bool m_hdrLastCommitRejected = false;
+    core::ColorDescription m_sdrOutputDescription = core::ColorDescription::srgb();
     uint32_t m_hdrMetadataBlob = 0;
     std::unique_ptr<DrmCursor> m_cursor;
     // Cleared once the frame is committed, so a later fallback composites them

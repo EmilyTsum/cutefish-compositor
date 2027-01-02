@@ -270,12 +270,19 @@ public:
     ColorManagementOutput(std::shared_ptr<ManagerState> manager,
                           std::optional<std::string> outputName,
                           std::shared_ptr<compositor::CaptureSource> captureSource,
+                          wl_resource *outputResource,
                           wl_resource *resource)
         : m_manager(std::move(manager))
         , m_outputName(std::move(outputName))
         , m_captureSource(std::move(captureSource))
+        , m_outputResource(outputResource)
         , m_resource(resource)
     {
+        if (m_outputResource) {
+            m_outputDestroyListener.owner = this;
+            m_outputDestroyListener.listener.notify = onOutputResourceDestroyed;
+            wl_resource_add_destroy_listener(m_outputResource, &m_outputDestroyListener.listener);
+        }
         if (!m_captureSource || !m_captureSource->active) {
             m_outputName.reset();
             m_captureSource.reset();
@@ -293,7 +300,7 @@ public:
             m_viewsSubscription.reset();
             if (m_lastDescription) {
                 m_lastDescription.reset();
-                wp_color_management_output_v1_send_image_description_changed(m_resource);
+                sendChanged();
             }
         });
         if (m_manager && m_manager->compositor && m_outputName) {
@@ -305,10 +312,16 @@ public:
                     return;
                 if (updated != m_lastDescription) {
                     m_lastDescription = updated;
-                    wp_color_management_output_v1_send_image_description_changed(m_resource);
+                    sendChanged();
                 }
             });
         }
+    }
+
+    ~ColorManagementOutput()
+    {
+        if (m_outputResource)
+            wl_list_remove(&m_outputDestroyListener.listener.link);
     }
 
     std::optional<ColorDescription> currentDescription() const
@@ -322,9 +335,33 @@ public:
     ManagerState *manager() const { return m_manager.get(); }
 
 private:
+    struct OutputDestroyListener {
+        wl_listener listener {};
+        ColorManagementOutput *owner = nullptr;
+    };
+
+    static void onOutputResourceDestroyed(wl_listener *listener, void *)
+    {
+        OutputDestroyListener *wrapper = nullptr;
+        wrapper = wl_container_of(listener, wrapper, listener);
+        if (wrapper && wrapper->owner)
+            wrapper->owner->m_outputResource = nullptr;
+    }
+
+    void sendChanged()
+    {
+        wp_color_management_output_v1_send_image_description_changed(m_resource);
+        if (m_outputResource
+            && wl_resource_get_version(m_outputResource) >= WL_OUTPUT_DONE_SINCE_VERSION) {
+            wl_output_send_done(m_outputResource);
+        }
+    }
+
     std::shared_ptr<ManagerState> m_manager;
     std::optional<std::string> m_outputName;
     std::shared_ptr<compositor::CaptureSource> m_captureSource;
+    wl_resource *m_outputResource = nullptr;
+    OutputDestroyListener m_outputDestroyListener {};
     wl_resource *m_resource = nullptr;
     std::optional<ColorDescription> m_lastDescription;
     base::Subscription m_captureSubscription;
@@ -534,6 +571,7 @@ struct ParamsCreator {
     bool hasLuminances = false;
     bool hasMasteringPrimaries = false;
     bool hasMasteringLuminance = false;
+    bool masteringUnsupported = false;
     std::optional<uint32_t> maxCll;
     std::optional<uint32_t> maxFall;
 };
@@ -547,6 +585,39 @@ void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
                                "both transfer function and primaries must be set");
         return;
     }
+    // Named PQ has protocol defaults even when set_luminances was omitted.
+    if (creator->description.transferFunction == TransferFunction::St2084Pq
+        && !creator->hasLuminances) {
+        creator->description.minLuminance = 0.005f;
+        creator->description.maxLuminance = 10000.0f;
+        creator->description.referenceLuminance = 203.0f;
+    }
+    const bool enforceMasteringRange = creator->hasMasteringLuminance
+            || creator->hasLuminances
+            || creator->description.transferFunction == TransferFunction::St2084Pq
+            || creator->description.transferFunction == TransferFunction::Hlg;
+    if (enforceMasteringRange) {
+        const float masteringMin = creator->hasMasteringLuminance
+                ? creator->description.masteringMinLuminance
+                : creator->description.minLuminance;
+        const float masteringMax = creator->hasMasteringLuminance
+                ? creator->description.masteringMaxLuminance
+                : creator->description.maxLuminance;
+        if (creator->maxCll
+            && (*creator->maxCll <= masteringMin || *creator->maxCll > masteringMax)) {
+            wl_resource_post_error(resource,
+                                   WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
+                                   "max_cll is outside the mastering luminance range");
+            return;
+        }
+        if (creator->maxFall
+            && (*creator->maxFall <= masteringMin || *creator->maxFall > masteringMax)) {
+            wl_resource_post_error(resource,
+                                   WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
+                                   "max_fall is outside the mastering luminance range");
+            return;
+        }
+    }
     if (creator->maxCll && creator->maxFall && *creator->maxFall > *creator->maxCll) {
         wl_resource_post_error(resource,
                                WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
@@ -556,7 +627,11 @@ void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
     creator->description.maxContentLightLevel = creator->maxCll;
     creator->description.maxFrameAverageLightLevel = creator->maxFall;
     const uint32_t version = wl_resource_get_version(resource);
-    if (!creator->description.primaries.isValid()) {
+    if (creator->masteringUnsupported) {
+        createFailedImageDescription(client, version, id,
+                                     WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED,
+                                     "unsupported mastering display chromaticities");
+    } else if (!creator->description.primaries.isValid()) {
         createFailedImageDescription(client, version, id,
                                      WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED,
                                      "invalid color primaries");
@@ -691,7 +766,7 @@ void paramsSetLuminances(wl_client *, wl_resource *resource, uint32_t minLum, ui
     const float min = static_cast<float>(minLum) / kLuminanceScale;
     if (!std::isfinite(min) || !std::isfinite(static_cast<float>(maxLum))
         || !std::isfinite(static_cast<float>(referenceLum)) || maxLum <= min
-        || referenceLum <= min || min <= 0.0f) {
+        || referenceLum < min || min < 0.0f) {
         wl_resource_post_error(resource,
                                WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
                                "invalid luminance range");
@@ -720,9 +795,8 @@ void paramsSetMasteringPrimaries(wl_client *, wl_resource *resource, int32_t rx,
     ColorPrimaries primaries {{decode(rx), decode(ry)}, {decode(gx), decode(gy)},
                               {decode(bx), decode(by)}, {decode(wx), decode(wy)}};
     if (!primaries.isValid()) {
-        wl_resource_post_error(resource,
-                               WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
-                               "invalid mastering display primaries");
+        creator->masteringUnsupported = true;
+        creator->hasMasteringPrimaries = true;
         return;
     }
     creator->description.masteringPrimaries = primaries;
@@ -739,7 +813,7 @@ void paramsSetMasteringLuminance(wl_client *, wl_resource *resource, uint32_t mi
         return;
     }
     const float min = static_cast<float>(minLum) / kLuminanceScale;
-    if (min <= 0.0f || maxLum <= min) {
+    if (min < 0.0f || maxLum <= min) {
         wl_resource_post_error(resource,
                                WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
                                "invalid mastering luminance range");
@@ -801,7 +875,7 @@ void managerGetOutput(wl_client *client, wl_resource *resource, uint32_t id,
         setImplementation(outRes, &outputImplementation,
                           std::make_unique<ColorManagementOutput>(
                                   binding->state, outputNameFromResource(outputResource),
-                                  outputCaptureSource(outputResource), outRes));
+                                  outputCaptureSource(outputResource), outputResource, outRes));
     } catch (const std::bad_alloc &) {
         wl_resource_destroy(outRes);
         wl_client_post_no_memory(client);

@@ -102,7 +102,8 @@ private:
     std::unique_ptr<GlTexture> captureTexture(Renderer &renderer,
                                               const OutputRenderContext &context,
                                               const base::Size &size,
-                                              const std::function<void()> &paint);
+                                              const std::function<void()> &paint,
+                                              bool allowFloat = false);
     int maxTextureSize();
 
     std::shared_ptr<EglContext> m_context;
