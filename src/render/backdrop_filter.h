@@ -139,7 +139,8 @@ private:
     bool hasKept(const User &user) const;
     void addUser(Users &users, const User &user) const;
     bool isUnshown(const Users &users) const;
-    void applyGlassMaterial(const GlProgram &program, const GlassParams &glass,
+    void applyGlassMaterial(const Renderer &renderer, const GlProgram &program,
+                            const GlassParams &glass,
                             const base::Size &coverage, double scale);
 
     static constexpr size_t kCachedSizes = 8;

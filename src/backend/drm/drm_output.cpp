@@ -1398,15 +1398,12 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     // The display model describes the SDR/wide-gamut base mode. HDR is a
     // per-frame mode selected only after the scene has reported visible HDR
     // content, and therefore changes the renderer's output encoding here.
-    if (!m_hdrState.active()) {
-        if (m_prepareCallback)
-            m_sdrOutputDescription = m_renderer->outputContext().colorDescription;
-    } else {
-        auto context = m_renderer->outputContext();
-        context.colorDescription = hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat,
-                                                        true, m_sdrOutputDescription);
-        m_renderer->setOutputContext(std::move(context));
-    }
+    auto context = m_renderer->outputContext();
+    if (!m_hdrState.active() && m_prepareCallback)
+        m_sdrOutputDescription = context.colorDescription;
+    context.colorDescription = hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat,
+                                                    m_hdrState.active(), m_sdrOutputDescription);
+    m_renderer->setOutputContext(std::move(context));
 
     // The primary plane's current framebuffer stands in for this frame's: same
     // size, format and modifier.
@@ -1422,7 +1419,11 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     if (m_scanout)
         m_scanout->setHardwareCursor(m_cursor != nullptr && !m_hdrState.active());
     if (m_cursor) {
-        m_cursor->setOutputColorDescription(m_renderer->outputContext().colorDescription);
+        // The ARGB8888 cursor plane retains its sRGB encoding on FP16 scanout.
+        auto cursorColor = m_renderer->outputContext().colorDescription;
+        if (cursorColor.transferFunction == core::TransferFunction::Linear)
+            cursorColor.transferFunction = core::TransferFunction::Srgb;
+        m_cursor->setOutputColorDescription(cursorColor);
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());
     }
     if (allowPromotion && !m_hdrState.active() && !blended && !m_secureScanout && !modeset && m_scanout
