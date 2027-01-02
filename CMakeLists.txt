@@ -761,7 +761,7 @@ set(CUTEFISH_SHADER_NAMES
     blur_fragment_shader blur_mask_fragment_shader glass_fragment_shader
     external_fragment_shader external_extension
     rounded_clip clipped_precision clipped_main)
-set(CUTEFISH_SHADER_FILES)
+set(CUTEFISH_SHADER_FILES src/render/shaders/color_management.glsl)
 foreach(name IN LISTS CUTEFISH_SHADER_NAMES)
     list(APPEND CUTEFISH_SHADER_FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/${name}.glsl")
 endforeach()
