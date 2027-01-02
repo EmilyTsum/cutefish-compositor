@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 
 #include "core/logging.h"
+#include "render/egl_yuv_hints.h"
 #include "base/geometry.h"
 
 namespace cutefish::render {
@@ -40,30 +41,9 @@ bool drmFormatHasAlpha(uint32_t format)
     case DRM_FORMAT_BGR565:
     case DRM_FORMAT_RGB888:
     case DRM_FORMAT_BGR888:
-    case DRM_FORMAT_XYUV8888:
-    case DRM_FORMAT_YUYV:
-    case DRM_FORMAT_YVYU:
-    case DRM_FORMAT_UYVY:
-    case DRM_FORMAT_VYUY:
-    case DRM_FORMAT_NV12:
-    case DRM_FORMAT_NV21:
-    case DRM_FORMAT_NV16:
-    case DRM_FORMAT_NV61:
-    case DRM_FORMAT_NV24:
-    case DRM_FORMAT_NV42:
-    case DRM_FORMAT_P010:
-    case DRM_FORMAT_P012:
-    case DRM_FORMAT_P016:
-    case DRM_FORMAT_P210:
-    case DRM_FORMAT_YUV420:
-    case DRM_FORMAT_YVU420:
-    case DRM_FORMAT_YUV422:
-    case DRM_FORMAT_YVU422:
-    case DRM_FORMAT_YUV444:
-    case DRM_FORMAT_YVU444:
         return false;
     default:
-        return true;
+        return !isOpaqueYuvFormat(format);
     }
 }
 
@@ -166,7 +146,8 @@ EglDmaBufImporter::EglDmaBufImporter(std::shared_ptr<EglContext> context, gbm_de
     CF_INFO(cfRender).printf("EGL can import %zu DMA-BUF formats", m_dmaBufFormats.size());
 }
 
-EGLImageKHR EglDmaBufImporter::createImage(const DmaBufAttributes &attributes) const
+EGLImageKHR EglDmaBufImporter::createImage(const DmaBufAttributes &attributes,
+                                           YuvEncoding encoding) const
 {
     if (attributes.size.isEmpty() || attributes.planes.empty()
         || attributes.planes.size() > kMaxDmaBufPlanes) {
@@ -220,6 +201,8 @@ EGLImageKHR EglDmaBufImporter::createImage(const DmaBufAttributes &attributes) c
             attribs.push_back(static_cast<EGLint>(attributes.modifier >> 32));
         }
     }
+    if (m_context->supports("EGL_EXT_image_dma_buf_import"))
+        appendEglYuvHints(attribs, attributes.format, encoding);
     attribs.push_back(EGL_NONE);
 
     // EGL dups the fds it needs, so the caller keeps ownership of its own.
@@ -230,13 +213,14 @@ EGLImageKHR EglDmaBufImporter::createImage(const DmaBufAttributes &attributes) c
     return image;
 }
 
-std::shared_ptr<Texture> EglDmaBufImporter::import(const DmaBufAttributes &attributes)
+std::shared_ptr<Texture> EglDmaBufImporter::import(const DmaBufAttributes &attributes,
+                                                   YuvEncoding encoding)
 {
     auto imageTargetTexture = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
             eglGetProcAddress("glEGLImageTargetTexture2DOES"));
     if (!imageTargetTexture)
         return nullptr;
-    EGLImageKHR image = createImage(attributes);
+    EGLImageKHR image = createImage(attributes, encoding);
     if (image == EGL_NO_IMAGE_KHR)
         return nullptr;
 

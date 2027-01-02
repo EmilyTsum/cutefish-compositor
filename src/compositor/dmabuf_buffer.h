@@ -38,6 +38,9 @@ public:
 
     std::shared_ptr<render::Texture> texture() const override { return m_texture; }
 
+    std::shared_ptr<render::Texture> textureForColor(render::DmaBufDevice* device,
+                                                     const core::ColorDescription& color) override;
+
     // Still owning its plane fds, which the scanout path builds a DRM
     // framebuffer from.
     const render::DmaBufAttributes& attributes() const { return m_attributes; }
@@ -63,6 +66,8 @@ private:
 
     render::DmaBufAttributes m_attributes;
     std::shared_ptr<render::Texture> m_texture;
+    render::YuvEncoding m_altEncoding;
+    std::shared_ptr<render::Texture> m_altTexture;
     render::PixelFormat m_format = render::PixelFormat::Rgba8888;
 };
 

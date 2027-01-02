@@ -13,6 +13,7 @@
 #include <cerrno>
 
 #include "core/logging.h"
+#include "render/drm_yuv.h"
 
 namespace cutefish::compositor {
 
@@ -47,6 +48,27 @@ DmaBufBuffer::DmaBufBuffer(render::DmaBufAttributes attributes,
 }
 
 DmaBufBuffer::~DmaBufBuffer() = default;
+
+std::shared_ptr<render::Texture> DmaBufBuffer::textureForColor(render::DmaBufDevice* device,
+                                                               const core::ColorDescription& color)
+{
+    if (!device || !render::isYuvFormat(m_attributes.format))
+        return m_texture;
+
+    // EGLImage hints are immutable. Keep the validated default import and
+    // one alternate view. Other surfaces can still hold either texture.
+    const auto encoding = render::inferredYuvEncoding(color);
+    if (encoding == render::YuvEncoding{})
+        return m_texture;
+    if (!m_altTexture || m_altEncoding != encoding) {
+        auto texture = device->importDmaBuf(m_attributes, encoding);
+        if (!texture)
+            return m_texture;
+        m_altTexture = std::move(texture);
+        m_altEncoding = encoding;
+    }
+    return m_altTexture;
+}
 
 int DmaBufBuffer::stride() const
 {

@@ -268,11 +268,12 @@ bool EglRenderer::updateTexture(Texture *texture, const uint8_t *pixels, int str
     return m_upload.update(texture, pixels, stride, format, damage);
 }
 
-std::shared_ptr<Texture> EglRenderer::importDmaBuf(const DmaBufAttributes &attributes)
+std::shared_ptr<Texture> EglRenderer::importDmaBuf(const DmaBufAttributes &attributes,
+                                                   YuvEncoding encoding)
 {
     if (!makeContextCurrent() || !m_externalProgram)
         return nullptr;
-    return m_importer.import(attributes);
+    return m_importer.import(attributes, encoding);
 }
 
 ui::Bitmap EglRenderer::captureFrame(const std::function<void()> &paint)
