@@ -706,6 +706,53 @@ TEST_F(SurfaceTest, TextureCreationFailureShowsNothingAndRecovers)
     EXPECT_EQ(2, releases);
 }
 
+TEST_F(SurfaceTest, ImportedTextureSwapWithoutDamageStillMarksSceneDamaged)
+{
+    class ImportedBuffer final : public Buffer
+    {
+    public:
+        explicit ImportedBuffer(std::shared_ptr<render::Texture> texture)
+            : m_texture(std::move(texture))
+        {
+        }
+
+        base::Size size() const override { return m_texture->size(); }
+        render::PixelFormat format() const override { return m_texture->format(); }
+        const uint8_t *pixels() const override { return nullptr; }
+        int stride() const override { return m_texture->size().width() * 4; }
+        std::shared_ptr<render::Texture> texture() const override { return m_texture; }
+
+    private:
+        std::shared_ptr<render::Texture> m_texture;
+    };
+
+    const std::vector<uint8_t> pixels(32 * 16 * 4, 255);
+    auto tex1 = std::shared_ptr<render::Texture>(
+            m_renderer.createTexture({32, 16}, pixels.data(), 32 * 4, render::PixelFormat::Bgrx8888));
+    auto tex2 = std::shared_ptr<render::Texture>(
+            m_renderer.createTexture({32, 16}, pixels.data(), 32 * 4, render::PixelFormat::Bgrx8888));
+    auto buf1 = std::make_shared<ImportedBuffer>(tex1);
+    auto buf2 = std::make_shared<ImportedBuffer>(tex2);
+
+    const render::OutputRenderContext context {
+            "out", base::Rect(0, 0, 1920, 1080), base::Size(1920, 1080), 1.0, 0, 1};
+    m_renderer.setOutputContext(context);
+
+    m_surface->attach(buf1, base::Point());
+    m_surface->commit();
+    ASSERT_TRUE(m_surface->updateTexture(m_renderer));
+    m_scene.render(m_renderer);
+    ASSERT_FALSE(m_scene.hasDamage(context));
+
+    // Attach a new imported buffer without damage; SurfaceNode::setTexture must still
+    // invalidate scene damage so cached WindowAnimation textures refresh.
+    m_surface->attach(buf2, base::Point());
+    m_surface->commit();
+    ASSERT_TRUE(m_surface->updateTexture(m_renderer));
+    EXPECT_EQ(tex2.get(), m_surface->node()->texture());
+    EXPECT_TRUE(m_scene.hasDamage(context));
+}
+
 } // namespace
 
 TEST_F(SurfaceTest, BackgroundBlurIsCommittedPersistentSurfaceState)

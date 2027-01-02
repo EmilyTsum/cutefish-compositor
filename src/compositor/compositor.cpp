@@ -37,6 +37,23 @@ bool containsNonNull(const base::Rect &outer, const base::Rect &inner)
     return !null(outer) && !null(inner) && outer.contains(inner);
 }
 
+bool intersectsViewport(const Surface *surface, const base::Rect &viewport)
+{
+    if (!surface)
+        return false;
+    const auto *node = surface->node();
+    if (node && node->absoluteGeometry().intersects(viewport))
+        return true;
+    for (const auto &[child, position] : surface->subSurfaceStack()) {
+        if (child == surface || !child->isMapped())
+            continue;
+        if (child->node() && child->node()->isEffectivelyVisible()
+            && intersectsViewport(child, viewport))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 namespace {
@@ -114,8 +131,7 @@ void Compositor::frameSubmitted(uint64_t generation)
 void Compositor::frameSubmittedForOutput(const base::Rect &viewport, uint64_t generation)
 {
     for (Surface *surface : m_surfaces) {
-        const auto *node = surface->node();
-        if (node && node->absoluteGeometry().intersects(viewport))
+        if (intersectsViewport(surface, viewport))
             surface->frameSubmitted(generation);
     }
 }
@@ -207,8 +223,7 @@ bool Compositor::awaitsFrame(const base::Rect &viewport) const
     if (m_contentProducer && m_contentProducer->hasPendingContent(viewport))
         return true;
     return std::any_of(m_surfaces.begin(), m_surfaces.end(), [&](const Surface *surface) {
-        const auto *node = surface->node();
-        return node && node->absoluteGeometry().intersects(viewport) && surface->awaitsFrame();
+        return intersectsViewport(surface, viewport) && surface->awaitsFrame();
     });
 }
 

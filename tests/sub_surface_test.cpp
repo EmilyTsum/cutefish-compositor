@@ -428,6 +428,38 @@ TEST_F(SubSurfaceTest, AttachOffsetDesynchronizedSubsurface)
     EXPECT_EQ(base::Point(10, 20), child->offset());
 }
 
+TEST_F(SubSurfaceTest, ParentOutsideViewportStillReceivesFrameCallbacksWhenSubsurfaceIntersects)
+{
+    map();
+    parent->setPosition({-16, 0});
+    sub->setPosition({16, 0});
+    parent->commit();
+
+    const base::Rect viewport(0, 0, 100, 100);
+    ASSERT_FALSE(parent->node()->absoluteGeometry().intersects(viewport));
+    ASSERT_TRUE(child->node()->absoluteGeometry().intersects(viewport));
+
+    auto fired = std::make_shared<std::vector<std::optional<uint32_t>>>();
+    parent->requestFrameCallback([fired](auto t) {
+        fired->push_back(t);
+    });
+    parent->commit();
+
+    EXPECT_TRUE(compositor.awaitsFrame(viewport));
+    compositor.frameSubmittedForOutput(viewport, 1);
+    compositor.frameDrawn(77, 1);
+    ASSERT_EQ(1u, fired->size());
+    EXPECT_EQ(77u, fired->front());
+
+    // Moving the child out of the viewport too stops frame delivery for that output.
+    sub->setPosition({-32, 0});
+    parent->requestFrameCallback([fired](auto t) {
+        fired->push_back(t);
+    });
+    parent->commit();
+    EXPECT_FALSE(compositor.awaitsFrame(viewport));
+}
+
 } // namespace
 
 TEST_F(SubSurfaceTest, BackgroundBlurWaitsForSynchronizedParentCommit)
