@@ -581,7 +581,10 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
                     || uniforms.lastColor->sourceTf != conv.sourceTf
                     || uniforms.lastColor->sourcePower != conv.sourcePower
                     || uniforms.lastColor->targetTf != conv.targetTf
-                    || uniforms.lastColor->targetPower != conv.targetPower));
+                    || uniforms.lastColor->targetPower != conv.targetPower
+                    || uniforms.lastColor->sourceReferenceLuminance != conv.sourceReferenceLuminance
+                    || uniforms.lastColor->targetReferenceLuminance != conv.targetReferenceLuminance
+                    || uniforms.lastColor->targetMaxLuminance != conv.targetMaxLuminance));
     if (colorChanged && uniforms.colorConvert >= 0) {
         glUniform1f(uniforms.colorConvert, conv.isNoop ? 0.0f : 1.0f);
         if (!conv.isNoop) {
@@ -590,6 +593,9 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
             glUniform1f(uniforms.srcPower, conv.sourcePower);
             glUniform1i(uniforms.dstTf, static_cast<int>(conv.targetTf));
             glUniform1f(uniforms.dstPower, conv.targetPower);
+            glUniform1f(uniforms.srcReference, conv.sourceReferenceLuminance);
+            glUniform1f(uniforms.dstReference, conv.targetReferenceLuminance);
+            glUniform1f(uniforms.dstMaxLuminance, conv.targetMaxLuminance);
         }
         uniforms.lastColor = conv;
     }

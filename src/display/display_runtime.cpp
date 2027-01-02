@@ -23,6 +23,7 @@
 #include "render/egl_renderer.h"
 #include "render/renderer.h"
 #include "scene/scene.h"
+#include "scene/surface_node.h"
 #include "scene/screen_transition_node.h"
 #include "wayland/protocols/wl_output.h"
 #include "wayland/server_util.h"
@@ -49,6 +50,25 @@ cutefish::render::OutputRenderContext renderContext(const cutefish::compositor::
     return {model.name, logicalBounds(model), model.pixelSize, model.renderScale,
             static_cast<uint32_t>(model.transform), frame, model.nativeContentRect,
             model.colorDescription};
+}
+
+bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport)
+{
+    if (!node || !node->isEffectivelyVisible())
+        return false;
+    if (const auto *surface = dynamic_cast<const scene::SurfaceNode *>(node)) {
+        const auto &description = surface->colorDescription();
+        const bool transferHdr = description.transferFunction == core::TransferFunction::St2084Pq
+                || description.transferFunction == core::TransferFunction::Hlg;
+        const bool extended = description.transferFunction == core::TransferFunction::Linear
+                && description.maxLuminance > description.referenceLuminance;
+        if ((transferHdr || extended) && node->absoluteGeometry().intersects(viewport))
+            return true;
+    }
+    return std::any_of(node->children().begin(), node->children().end(),
+                       [&](const scene::Node *child) {
+                           return visibleHdrContent(child, viewport);
+                       });
 }
 
 // How long the outgoing frame may wait for the shell to redraw.
@@ -624,6 +644,7 @@ void DisplayRuntime::bindFrames()
         output->setSecureContentCheck([this](double frameTime) {
             return !secureContentSettled || secureContentSettled(frameTime);
         });
+        const core::ColorDescription baseOutputColor = model->colorDescription;
         output->setKeepCarriedFrame(startupCoverPending);
         output->setCarryOverWhileSecure(carryOverWhileSecure);
         // Before its first modeset, which carries it.
@@ -640,8 +661,20 @@ void DisplayRuntime::bindFrames()
             return scene::proposeOverlays(*scene.root(), size, maxOverlays,
                                           model->scale.value(), model->colorDescription);
         });
-        output->setBeginFrameCallback([this, model](double frameTime) {
+        output->setBeginFrameCallback([this, model, output, baseOutputColor](double frameTime) {
             compositor.frameStarted(frameTime);
+            const bool wasHdr = output->hdrActive();
+            output->setHdrVisible(visibleHdrContent(
+                    scene.root(), base::Rect(model->position, model->logicalSize())));
+            if (wasHdr != output->hdrActive()) {
+                model->colorDescription = output->outputColorDescription(baseOutputColor);
+                std::vector<compositor::Compositor::OutputView> views;
+                views.reserve(outputModels.size());
+                for (const auto *view : outputModels)
+                    views.push_back({view->displayId, logicalBounds(*view), view->scale, view->name,
+                                     view->colorDescription});
+                compositor.setOutputViews(std::move(views));
+            }
             // An output with nothing new that owes no client a frame draws and
             // flips nothing.
             return scene.hasDamage(renderContext(*model, 0))

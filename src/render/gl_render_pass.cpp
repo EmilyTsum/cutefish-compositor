@@ -125,7 +125,7 @@ private:
 };
 
 std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, const base::Size &size,
-                                    GLint filter)
+                                    GLint filter, bool hdr = false)
 {
     GLuint name = 0;
     glGenTextures(1, &name);
@@ -134,8 +134,15 @@ std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size.width(), size.height(), 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, nullptr);
+    const bool useFloat = hdr && context && context->supportsFp16ColorBuffer();
+    glTexImage2D(GL_TEXTURE_2D, 0, useFloat ? GL_RGBA16F : GL_RGBA, size.width(), size.height(),
+                 0, GL_RGBA, useFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, nullptr);
+    if (glGetError() != GL_NO_ERROR && useFloat) {
+        // A driver can advertise the extension but reject a renderable half
+        // float texture. Retry with the universally supported 8-bit target.
+        glDeleteTextures(1, &name);
+        return allocate(context, size, filter, false);
+    }
     return std::make_unique<GlTexture>(name, size, PixelFormat::Rgba8888, GL_TEXTURE_2D, context);
 }
 
@@ -242,7 +249,8 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
     const GLint limit = maxTextureSize();
     if (size.width() > limit || size.height() > limit)
         return nullptr;
-    auto texture = allocate(m_context, size, GL_NEAREST);
+    const bool hdr = !context.colorDescription.isSrgb();
+    auto texture = allocate(m_context, size, GL_NEAREST, hdr);
     Framebuffer framebuffer(texture->name());
     if (!framebuffer.complete())
         return nullptr;
@@ -387,7 +395,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     ui::Bitmap image(size, ui::Bitmap::Format::Rgba8888Premultiplied);
     if (image.isNull())
         return {};
-    auto texture = allocate(m_context, size, GL_NEAREST);
+    auto texture = allocate(m_context, size, GL_NEAREST, false);
     GLint previous = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
     Framebuffer framebuffer(texture->name());
@@ -447,7 +455,8 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     // Only a texture of this size still holds what lies outside `repaint`.
     base::Rect scissor;
     if (!target || target->size() != allocation) {
-        texture = allocate(m_context, allocation, GL_LINEAR);
+        const bool hdr = !renderer.outputContext().colorDescription.isSrgb();
+        texture = allocate(m_context, allocation, GL_LINEAR, hdr);
         target = static_cast<GlTexture *>(texture.get());
         target->inverted = true;
     } else if (!repaint.isEmpty()) {

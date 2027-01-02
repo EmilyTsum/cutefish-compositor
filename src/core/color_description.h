@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 namespace cutefish::core {
 
@@ -56,6 +57,8 @@ enum class TransferFunction : uint8_t {
     Gamma22 = 1,
     Linear = 2,
     Power = 3,
+    St2084Pq = 4,
+    Hlg = 5,
 };
 
 struct ColorDescription {
@@ -67,6 +70,14 @@ struct ColorDescription {
     float minLuminance = 0.2f;
     float maxLuminance = 80.0f;
     float referenceLuminance = 80.0f;
+    // Static HDR metadata carried by the image description. Values are in
+    // cd/m² and are deliberately optional because CTA-861 leaves max CLL/FALL
+    // undefined when they are absent.
+    std::optional<ColorPrimaries> masteringPrimaries;
+    float masteringMinLuminance = 0.0f;
+    float masteringMaxLuminance = 0.0f;
+    std::optional<uint32_t> maxContentLightLevel;
+    std::optional<uint32_t> maxFrameAverageLightLevel;
 
     static constexpr ColorDescription srgb()
     {
@@ -110,13 +121,33 @@ struct ColorConversion {
     float sourcePower = 2.2f;
     TransferFunction targetTf = TransferFunction::Srgb;
     float targetPower = 2.2f;
+    float sourceReferenceLuminance = 80.0f;
+    float targetReferenceLuminance = 80.0f;
+    float targetMaxLuminance = 80.0f;
 
     static ColorConversion between(const ColorDescription &source,
                                    const ColorDescription &target);
 
-    // Converts a single straight-alpha RGB triplet in [0, 1].
+    // Converts a single straight-alpha RGB triplet. Extended-linear and HDR
+    // descriptions intentionally preserve values above one.
     std::array<float, 3> apply(float r, float g, float b) const;
 };
+
+// SMPTE ST 2084 and ARIB STD-B67 transfer helpers. PQ returns absolute
+// luminance in cd/m². HLG is normalized to a 1000 cd/m² display.
+float pqEotf(float signal);
+float pqInverseEotf(float luminance);
+float hlgEotf(float signal);
+float hlgInverseEotf(float relativeLuminance);
+
+// Maps a linear value whose one is source reference white to a target
+// reference white. This is used when a PQ description uses the protocol's
+// 203-nit reference white on a 100-nit Apple DCP output.
+float scaleReferenceWhite(float value, float sourceReference, float targetReference);
+
+// A bounded, monotonic shoulder used before encoding to a display whose peak
+// is below the content peak. Values at or below reference white are unchanged.
+float toneMapToPeak(float value, float referenceWhite, float outputPeak);
 
 } // namespace cutefish::core
 

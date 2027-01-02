@@ -9,6 +9,9 @@ uniform int uSrcTf;
 uniform float uSrcPower;
 uniform int uDstTf;
 uniform float uDstPower;
+uniform float uSrcReference;
+uniform float uDstReference;
+uniform float uDstMaxLuminance;
 
 vec3 srgbToLinear(vec3 c) {
     vec3 low = c / 12.92;
@@ -45,18 +48,50 @@ vec3 applyEotf(vec3 c, int tf, float power) {
         return srgbToLinear(c);
     if (tf == 1)
         return safePow(c, 2.2);
+    if (tf == 4) {
+        vec3 p = pow(c, vec3(1.0 / 78.84375));
+        vec3 n = max(p - vec3(0.8359375), vec3(0.0));
+        vec3 d = vec3(18.8515625) - vec3(18.6875) * p;
+        return pow(n / d, vec3(1.0 / 0.1593017578)) * (10000.0 / max(uSrcReference, 0.001));
+    }
+    if (tf == 5) {
+        vec3 low = c * c / 3.0;
+        vec3 high = (exp((c - vec3(0.5599107)) / vec3(0.17883277)) + vec3(0.28466892)) / 12.0;
+        return mix(high, low, step(c, vec3(0.5))) * (1000.0 / max(uSrcReference, 0.001));
+    }
     return safePow(c, max(power, 1e-4));
 }
 
 vec3 applyInvEotf(vec3 c, int tf, float power) {
-    c = clamp(sanitizeFinite(c), 0.0, 1.0);
+    c = sanitizeFinite(c);
     if (tf == 0)
         return linearToSrgb(c);
     if (tf == 1)
         return safePow(c, 1.0 / 2.2);
     if (tf == 2)
         return c;
+    if (tf == 4) {
+        vec3 l = clamp(c * max(uDstReference, 0.001) / 10000.0, 0.0, 1.0);
+        vec3 p = pow(l, vec3(0.1593017578));
+        return pow((vec3(0.8359375) + vec3(18.8515625) * p)
+                   / (vec3(1.0) + vec3(18.6875) * p), vec3(78.84375));
+    }
+    if (tf == 5) {
+        vec3 scene = clamp(c * max(uDstReference, 0.001) / 1000.0, 0.0, 1.0);
+        vec3 low = sqrt(3.0 * scene);
+        vec3 high = vec3(0.17883277)
+                * log(max(12.0 * scene - vec3(0.28466892), vec3(1e-7)))
+                + vec3(0.5599107);
+        return mix(high, low, step(scene, vec3(1.0 / 12.0)));
+    }
     return safePow(c, 1.0 / max(power, 1e-4));
+}
+
+vec3 toneMap(vec3 c) {
+    float headroom = max(uDstMaxLuminance / max(uDstReference, 0.001), 1.0);
+    vec3 x = c / headroom;
+    return mix(headroom * x / (1.0 + max(x - vec3(1.0), vec3(0.0))), c,
+               step(c, vec3(1.0)));
 }
 
 void shade() {
@@ -66,7 +101,7 @@ void shade() {
     if (uColorConvert > 0.5) {
         vec3 straight = a > 1e-5 ? rgb / a : vec3(0.0);
         vec3 linear = applyEotf(straight, uSrcTf, uSrcPower);
-        vec3 dst = applyInvEotf(uColorMatrix * linear, uDstTf, uDstPower);
+        vec3 dst = applyInvEotf(toneMap(uColorMatrix * linear), uDstTf, uDstPower);
         rgb = dst * a;
     }
     gl_FragColor = vec4(rgb, a) * uAlpha;

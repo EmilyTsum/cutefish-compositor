@@ -48,6 +48,7 @@ struct ImageInfoState {
     std::optional<uint32_t> tfNamed;
     std::optional<uint32_t> tfPower;
     uint32_t minLum = 0, maxLum = 0, refLum = 0;
+    uint32_t targetMaxCll = 0, targetMaxFall = 0;
     bool done = false;
 };
 
@@ -117,8 +118,12 @@ const wp_image_description_info_v1_listener kInfoListener = {
         [](void *, wp_image_description_info_v1 *, int32_t, int32_t, int32_t, int32_t, int32_t,
            int32_t, int32_t, int32_t) {},
         [](void *, wp_image_description_info_v1 *, uint32_t, uint32_t) {},
-        [](void *, wp_image_description_info_v1 *, uint32_t) {},
-        [](void *, wp_image_description_info_v1 *, uint32_t) {},
+        [](void *d, wp_image_description_info_v1 *, uint32_t value) {
+            static_cast<ImageInfoState *>(d)->targetMaxCll = value;
+        },
+        [](void *d, wp_image_description_info_v1 *, uint32_t value) {
+            static_cast<ImageInfoState *>(d)->targetMaxFall = value;
+        },
 };
 
 class ColorManagementProtocolTest : public testing::Test
@@ -233,7 +238,7 @@ TEST_F(ColorManagementProtocolTest, AdvertisesSupportedCapabilitiesOnBind)
     EXPECT_NE(std::find(caps.features.begin(), caps.features.end(),
                         WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC),
               caps.features.end());
-    EXPECT_EQ(std::find(caps.features.begin(), caps.features.end(),
+    EXPECT_NE(std::find(caps.features.begin(), caps.features.end(),
                         WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES),
               caps.features.end());
     EXPECT_NE(std::find(caps.primaries.begin(), caps.primaries.end(),
@@ -241,6 +246,12 @@ TEST_F(ColorManagementProtocolTest, AdvertisesSupportedCapabilitiesOnBind)
               caps.primaries.end());
     EXPECT_NE(std::find(caps.tfs.begin(), caps.tfs.end(),
                         WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB),
+              caps.tfs.end());
+    EXPECT_NE(std::find(caps.tfs.begin(), caps.tfs.end(),
+                        WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ),
+              caps.tfs.end());
+    EXPECT_NE(std::find(caps.tfs.begin(), caps.tfs.end(),
+                        WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG),
               caps.tfs.end());
 }
 
@@ -458,16 +469,49 @@ TEST_F(ColorManagementProtocolTest, IncompleteParamsRaisesProtocolError)
     wp_image_description_v1_destroy(desc);
 }
 
-TEST_F(ColorManagementProtocolTest, SetLuminancesRaisesUnsupportedFeature)
+TEST_F(ColorManagementProtocolTest, SetLuminancesIsRetained)
 {
     auto *creator = wp_color_manager_v1_create_parametric_creator(colorManager);
+    wp_image_description_creator_params_v1_set_tf_named(
+            creator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+    wp_image_description_creator_params_v1_set_primaries_named(
+            creator, WP_COLOR_MANAGER_V1_PRIMARIES_BT2020);
     wp_image_description_creator_params_v1_set_luminances(creator, 2000, 100, 80);
-    EXPECT_LT(pumpRoundtrip(), 0);
-    uint32_t id = 0;
-    const wl_interface *iface = nullptr;
-    EXPECT_EQ(wl_display_get_protocol_error(client, &iface, &id),
-              uint32_t(WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE));
-    wp_image_description_creator_params_v1_destroy(creator);
+    auto *desc = wp_image_description_creator_params_v1_create(creator);
+    ImageDescState descState;
+    wp_image_description_v1_add_listener(desc, &kDescListener, &descState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_TRUE(descState.ready);
+    wp_image_description_v1_destroy(desc);
+}
+
+TEST_F(ColorManagementProtocolTest, PqHlgAndStaticMetadataAreAdvertised)
+{
+    auto *creator = wp_color_manager_v1_create_parametric_creator(colorManager);
+    wp_image_description_creator_params_v1_set_tf_named(
+            creator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+    wp_image_description_creator_params_v1_set_primaries_named(
+            creator, WP_COLOR_MANAGER_V1_PRIMARIES_BT2020);
+    wp_image_description_creator_params_v1_set_mastering_luminance(creator, 50, 1000);
+    wp_image_description_creator_params_v1_set_max_cll(creator, 900);
+    wp_image_description_creator_params_v1_set_max_fall(creator, 400);
+    auto *desc = wp_image_description_creator_params_v1_create(creator);
+    ImageDescState descState;
+    wp_image_description_v1_add_listener(desc, &kDescListener, &descState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    ASSERT_TRUE(descState.ready);
+
+    auto *info = wp_image_description_v1_get_information(desc);
+    ImageInfoState infoState;
+    wp_image_description_info_v1_add_listener(info, &kInfoListener, &infoState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_EQ(infoState.tfNamed, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+    EXPECT_EQ(infoState.minLum, 50u);
+    EXPECT_EQ(infoState.maxLum, 1000u);
+    EXPECT_EQ(infoState.targetMaxCll, 900u);
+    EXPECT_EQ(infoState.targetMaxFall, 400u);
+    wp_image_description_info_v1_destroy(info);
+    wp_image_description_v1_destroy(desc);
 }
 
 TEST_F(ColorManagementProtocolTest, FeedbackNotifiesOnSameScaleCrossOutputMove)

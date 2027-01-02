@@ -103,6 +103,8 @@ DrmOutput::~DrmOutput()
     reportStats();
     m_cursor.reset();
     releaseScanoutBuffers();
+    if (m_hdrMetadataBlob && m_device)
+        m_device->destroyPropertyBlob(m_hdrMetadataBlob);
 
     if (m_renderer)
         m_renderer->releaseTarget(m_target.get());
@@ -396,6 +398,28 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     scanoutConfig.modeSize = size();
     m_scanout = std::make_unique<ScanoutController>(m_device, std::move(scanoutConfig));
 
+    const auto primary = std::find_if(m_config.planes.begin(), m_config.planes.end(),
+                                      [this](const DrmPlane &plane) {
+                                          return plane.id == m_config.planeId;
+                                      });
+    if (primary != m_config.planes.end())
+        m_hdrCapabilities.primaryFormats = primary->formats;
+    m_hdrCapabilities.eglFp16 = m_renderer->supportsFp16ColorBuffer();
+    m_hdrCapabilities.fp16LinearInPq =
+            m_config.connectorProperties.value("FP16_LINEAR_IN_PQ", 0) != 0;
+    m_hdrCapabilities.pqReferenceLuminance = static_cast<uint32_t>(
+            m_config.connectorProperties.value("PQ_REFERENCE_LUMINANCE", 203));
+    m_hdrCapabilities.hasColorspace = m_config.connectorProperties.id("Colorspace") != 0;
+    m_hdrCapabilities.hasHdrMetadata = m_config.connectorProperties.id("HDR_OUTPUT_METADATA") != 0;
+    if (m_hdrCapabilities.hasHdrMetadata) {
+        HdrStaticMetadata metadata;
+        metadata.maxLuminance = 10000.0f;
+        createHdrMetadataBlob(m_device, metadata, &m_hdrMetadataBlob);
+    }
+    CF_INFO(cfDrm) << "HDR format for" << publicName()
+                   << (hdrPixelFormat() == HdrPixelFormat::ExtendedLinearFp16 ? " AB4H"
+                           : hdrPixelFormat() == HdrPixelFormat::Pq10Bit ? " AR30" : " XR24");
+
     m_scanout->setColorTransform(m_colorTransform);
 
     m_cursor = DrmCursor::create(m_device, m_config.crtcId);
@@ -405,6 +429,19 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
                           m_config.name.c_str(), m_scanout->maxOverlays(),
                           m_cursor ? "available" : "unavailable");
     return true;
+}
+
+void DrmOutput::setHdrVisible(bool visible)
+{
+    if (!m_hdrCapabilities.hasColorspace || !m_hdrCapabilities.hasHdrMetadata)
+        return;
+    if (!m_hdrState.update(visible))
+        return;
+    if (m_scanout)
+        m_scanout->setHdrOutput(m_hdrState.active(), m_hdrMetadataBlob);
+    if (m_hdrState.active())
+        m_forceFrame = true;
+    scheduleFrame(Reason::Scene);
 }
 
 bool DrmOutput::requiresSoftwareBlanking() const
@@ -1029,6 +1066,16 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_prepareCallback(*m_renderer, frame);
     prepared = true;
 
+    // The display model describes the SDR/wide-gamut base mode. HDR is a
+    // per-frame mode selected only after the scene has reported visible HDR
+    // content, and therefore changes the renderer's output encoding here.
+    if (m_hdrState.active()) {
+        auto context = m_renderer->outputContext();
+        context.colorDescription = hdrOutputDescription(m_hdrCapabilities, true,
+                                                        context.colorDescription);
+        m_renderer->setOutputContext(std::move(context));
+    }
+
     // The primary plane's current framebuffer stands in for this frame's: same
     // size, format and modifier.
     PlaneContent composited;
@@ -1040,11 +1087,13 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     // A plane the blend cannot reach would show untinted; the cursor's image
     // carries the tint instead.
     const bool blended = blendsColorTransform();
+    if (m_scanout)
+        m_scanout->setHardwareCursor(m_cursor != nullptr && !m_hdrState.active());
     if (m_cursor) {
         m_cursor->setOutputColorDescription(m_renderer->outputContext().colorDescription);
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());
     }
-    if (allowPromotion && !blended && !m_secureScanout && !modeset && m_scanout
+    if (allowPromotion && !m_hdrState.active() && !blended && !m_secureScanout && !modeset && m_scanout
         && m_scanoutPlanner) {
         plan = m_scanoutPlanner(size(), m_scanout->maxOverlays());
         planes = m_scanout->validate(plan, composited, m_modeBlobId);

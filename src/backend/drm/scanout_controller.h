@@ -98,6 +98,13 @@ public:
     // untinted.
     bool setColorTransform(const render::ColorTransform &transform);
 
+    // Schedules connector color properties for the next atomic commit. The
+    // metadata blob is owned by the caller and must remain alive until the
+    // commit returns.
+    bool setHdrOutput(bool active, uint32_t metadataBlob = 0);
+
+    bool hdrOutputActive() const { return m_hdrActive; }
+
     // Cached on the buffer; zero when this device cannot scan it out.
     uint32_t framebufferFor(render::ScanoutBuffer &buffer, uint32_t *format, uint64_t *modifier);
 
@@ -134,6 +141,9 @@ private:
     ColorPipeline m_color;
     bool m_colorPending = false;
     bool m_colorRejected = false;
+    bool m_hdrActive = false;
+    bool m_hdrPending = false;
+    uint32_t m_hdrMetadataBlob = 0;
     uint64_t m_testFailures = 0;
     uint64_t m_importFailures = 0;
 };

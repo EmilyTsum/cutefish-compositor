@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "backend/drm/drm_framebuffer.h"
+#include "backend/drm/hdr_output.h"
 #include "backend/drm/plane_assignment.h"
 #include "core/logging.h"
 #include "scene/surface_node.h"
@@ -120,6 +121,16 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
     destroyBlobs(m_color);
     m_color = color;
     m_colorPending = true;
+    return true;
+}
+
+bool ScanoutController::setHdrOutput(bool active, uint32_t metadataBlob)
+{
+    if (m_hdrActive == active && (!active || m_hdrMetadataBlob == metadataBlob))
+        return false;
+    m_hdrActive = active;
+    m_hdrMetadataBlob = active ? metadataBlob : 0;
+    m_hdrPending = true;
     return true;
 }
 
@@ -322,6 +333,9 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
         request.add(m_config.crtcId, m_config.crtcProperties.id("CTM"), m_color.ctmBlob);
         request.add(m_config.crtcId, m_config.crtcProperties.id("GAMMA_LUT"), m_color.gammaBlob);
     }
+    if (modeset || m_hdrPending)
+        addHdrConnectorProperties(request, m_config.connectorId, m_config.connectorProperties,
+                                  !off && m_hdrActive, !off ? m_hdrMetadataBlob : 0);
     if (modeset && !off)
         request.add(m_config.crtcId, m_config.crtcProperties.id("DEGAMMA_LUT"), 0);
 
@@ -392,6 +406,19 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
     if (!attempt()) {
         // A driver can still refuse a value for a colour property it lists;
         // losing the tint beats losing every frame.
+        if (m_hdrPending) {
+            const bool hdr = m_hdrActive;
+            const uint32_t metadata = m_hdrMetadataBlob;
+            m_hdrActive = false;
+            m_hdrMetadataBlob = 0;
+            if (attempt()) {
+                m_hdrPending = false;
+                CF_WARNING(cfDrm) << "The driver refused HDR connector properties; using SDR";
+                return true;
+            }
+            m_hdrActive = hdr;
+            m_hdrMetadataBlob = metadata;
+        }
         if (!(modeset || m_colorPending) || m_color.transform.isIdentity())
             return false;
         const ColorPipeline color = std::exchange(m_color, ColorPipeline());
@@ -408,6 +435,7 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
         m_colorRejected = true;
     }
     m_colorPending = false;
+    m_hdrPending = false;
 
     m_activePlanes.clear();
     for (const PlaneContent &content : planes) {

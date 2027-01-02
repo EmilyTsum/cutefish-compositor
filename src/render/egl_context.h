@@ -38,6 +38,10 @@ public:
     bool supports(const char *extension) const;
     bool supportsGl(const char *extension) const;
 
+    // True only when the selected native visual is a 16-bit floating-point
+    // render target and the GLES implementation can render to it.
+    bool supportsFp16ColorBuffer() const;
+
     const std::string &renderer() const { return m_glesRenderer; }
 
     const std::string &glVersion() const { return m_glesVersion; }

@@ -140,6 +140,14 @@ void sendImageDescriptionInfo(wl_resource *infoResource, const ColorDescription 
                 static_cast<uint32_t>(std::lround(static_cast<double>(desc.transferPower)
                                                   * kPowerScale)));
         break;
+    case TransferFunction::St2084Pq:
+        wp_image_description_info_v1_send_tf_named(
+                infoResource, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+        break;
+    case TransferFunction::Hlg:
+        wp_image_description_info_v1_send_tf_named(
+                infoResource, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG);
+        break;
     }
 
     const uint32_t minLum = static_cast<uint32_t>(
@@ -147,11 +155,31 @@ void sendImageDescriptionInfo(wl_resource *infoResource, const ColorDescription 
     const uint32_t maxLum = static_cast<uint32_t>(std::lround(desc.maxLuminance));
     const uint32_t refLum = static_cast<uint32_t>(std::lround(desc.referenceLuminance));
     wp_image_description_info_v1_send_luminances(infoResource, minLum, maxLum, refLum);
-    wp_image_description_info_v1_send_target_primaries(
-            infoResource, encodeCoord(p.red.x), encodeCoord(p.red.y), encodeCoord(p.green.x),
-            encodeCoord(p.green.y), encodeCoord(p.blue.x), encodeCoord(p.blue.y),
-            encodeCoord(p.white.x), encodeCoord(p.white.y));
-    wp_image_description_info_v1_send_target_luminance(infoResource, minLum, maxLum);
+    const ColorPrimaries &target = desc.masteringPrimaries.value_or(p);
+    if (desc.masteringPrimaries) {
+        wp_image_description_info_v1_send_target_primaries(
+                infoResource, encodeCoord(target.red.x), encodeCoord(target.red.y),
+                encodeCoord(target.green.x), encodeCoord(target.green.y),
+                encodeCoord(target.blue.x), encodeCoord(target.blue.y),
+                encodeCoord(target.white.x), encodeCoord(target.white.y));
+    } else {
+        wp_image_description_info_v1_send_target_primaries(
+                infoResource, encodeCoord(p.red.x), encodeCoord(p.red.y), encodeCoord(p.green.x),
+                encodeCoord(p.green.y), encodeCoord(p.blue.x), encodeCoord(p.blue.y),
+                encodeCoord(p.white.x), encodeCoord(p.white.y));
+    }
+    const uint32_t targetMin = desc.masteringMinLuminance > 0.0f
+            ? static_cast<uint32_t>(std::lround(desc.masteringMinLuminance * kLuminanceScale))
+            : minLum;
+    const uint32_t targetMax = desc.masteringMaxLuminance > 0.0f
+            ? static_cast<uint32_t>(std::lround(desc.masteringMaxLuminance))
+            : maxLum;
+    wp_image_description_info_v1_send_target_luminance(infoResource, targetMin, targetMax);
+    if (desc.maxContentLightLevel)
+        wp_image_description_info_v1_send_target_max_cll(infoResource, *desc.maxContentLightLevel);
+    if (desc.maxFrameAverageLightLevel)
+        wp_image_description_info_v1_send_target_max_fall(infoResource,
+                                                          *desc.maxFrameAverageLightLevel);
     wp_image_description_info_v1_send_done(infoResource);
     // The protocol specifies done as the destructor event for wp_image_description_info_v1.
     wl_resource_destroy(infoResource);
@@ -503,6 +531,9 @@ struct ParamsCreator {
     ColorDescription description = ColorDescription::srgb();
     bool hasTf = false;
     bool hasPrimaries = false;
+    bool hasLuminances = false;
+    bool hasMasteringPrimaries = false;
+    bool hasMasteringLuminance = false;
     std::optional<uint32_t> maxCll;
     std::optional<uint32_t> maxFall;
 };
@@ -522,6 +553,8 @@ void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
                                "max_fall must not exceed max_cll");
         return;
     }
+    creator->description.maxContentLightLevel = creator->maxCll;
+    creator->description.maxFrameAverageLightLevel = creator->maxFall;
     const uint32_t version = wl_resource_get_version(resource);
     if (!creator->description.primaries.isValid()) {
         createFailedImageDescription(client, version, id,
@@ -551,6 +584,23 @@ void paramsSetTfNamed(wl_client *, wl_resource *resource, uint32_t tf)
         break;
     case WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR:
         creator->description.transferFunction = TransferFunction::Linear;
+        break;
+    case WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ:
+        creator->description.transferFunction = TransferFunction::St2084Pq;
+        if (!creator->hasLuminances) {
+            creator->description.minLuminance = 0.005f;
+            creator->description.maxLuminance = 10000.0f;
+            creator->description.referenceLuminance = 203.0f;
+        } else
+            creator->description.maxLuminance = creator->description.minLuminance + 10000.0f;
+        break;
+    case WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG:
+        creator->description.transferFunction = TransferFunction::Hlg;
+        if (!creator->hasLuminances) {
+            creator->description.minLuminance = 0.005f;
+            creator->description.maxLuminance = 1000.0f;
+            creator->description.referenceLuminance = 203.0f;
+        }
         break;
     default:
         wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_TF,
@@ -629,26 +679,75 @@ void paramsSetPrimaries(wl_client *, wl_resource *resource, int32_t rx, int32_t 
     creator->hasPrimaries = true;
 }
 
-void paramsSetLuminances(wl_client *, wl_resource *resource, uint32_t, uint32_t, uint32_t)
+void paramsSetLuminances(wl_client *, wl_resource *resource, uint32_t minLum, uint32_t maxLum,
+                         uint32_t referenceLum)
 {
-    wl_resource_post_error(resource,
-                           WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE,
-                           "set_luminances is not supported");
+    auto *creator = getUserDataAs<ParamsCreator>(resource);
+    if (creator->hasLuminances) {
+        wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET,
+                               "luminances were already set");
+        return;
+    }
+    const float min = static_cast<float>(minLum) / kLuminanceScale;
+    if (!std::isfinite(min) || !std::isfinite(static_cast<float>(maxLum))
+        || !std::isfinite(static_cast<float>(referenceLum)) || maxLum <= min
+        || referenceLum <= min || min <= 0.0f) {
+        wl_resource_post_error(resource,
+                               WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
+                               "invalid luminance range");
+        return;
+    }
+    creator->description.minLuminance = min;
+    creator->description.maxLuminance = creator->description.transferFunction
+                    == TransferFunction::St2084Pq
+            ? min + 10000.0f
+            : static_cast<float>(maxLum);
+    creator->description.referenceLuminance = static_cast<float>(referenceLum);
+    creator->hasLuminances = true;
 }
 
-void paramsUnsupportedMasteringPrimaries(wl_client *, wl_resource *resource, int32_t, int32_t,
-                                         int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)
+void paramsSetMasteringPrimaries(wl_client *, wl_resource *resource, int32_t rx, int32_t ry,
+                                 int32_t gx, int32_t gy, int32_t bx, int32_t by, int32_t wx,
+                                 int32_t wy)
 {
-    wl_resource_post_error(resource,
-                           WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE,
-                           "mastering display primaries are not supported");
+    auto *creator = getUserDataAs<ParamsCreator>(resource);
+    if (creator->hasMasteringPrimaries) {
+        wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET,
+                               "mastering display primaries were already set");
+        return;
+    }
+    const auto decode = [](int32_t v) { return static_cast<float>(v / kPrimaryScale); };
+    ColorPrimaries primaries {{decode(rx), decode(ry)}, {decode(gx), decode(gy)},
+                              {decode(bx), decode(by)}, {decode(wx), decode(wy)}};
+    if (!primaries.isValid()) {
+        wl_resource_post_error(resource,
+                               WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
+                               "invalid mastering display primaries");
+        return;
+    }
+    creator->description.masteringPrimaries = primaries;
+    creator->hasMasteringPrimaries = true;
 }
 
-void paramsUnsupportedMasteringLuminance(wl_client *, wl_resource *resource, uint32_t, uint32_t)
+void paramsSetMasteringLuminance(wl_client *, wl_resource *resource, uint32_t minLum,
+                                 uint32_t maxLum)
 {
-    wl_resource_post_error(resource,
-                           WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE,
-                           "mastering luminance is not supported");
+    auto *creator = getUserDataAs<ParamsCreator>(resource);
+    if (creator->hasMasteringLuminance) {
+        wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET,
+                               "mastering luminance was already set");
+        return;
+    }
+    const float min = static_cast<float>(minLum) / kLuminanceScale;
+    if (min <= 0.0f || maxLum <= min) {
+        wl_resource_post_error(resource,
+                               WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
+                               "invalid mastering luminance range");
+        return;
+    }
+    creator->description.masteringMinLuminance = min;
+    creator->description.masteringMaxLuminance = static_cast<float>(maxLum);
+    creator->hasMasteringLuminance = true;
 }
 
 void paramsSetMaxCll(wl_client *, wl_resource *resource, uint32_t maxCll)
@@ -680,8 +779,8 @@ const struct wp_image_description_creator_params_v1_interface paramsCreatorImple
         paramsSetPrimariesNamed,
         paramsSetPrimaries,
         paramsSetLuminances,
-        paramsUnsupportedMasteringPrimaries,
-        paramsUnsupportedMasteringLuminance,
+        paramsSetMasteringPrimaries,
+        paramsSetMasteringLuminance,
         paramsSetMaxCll,
         paramsSetMaxFall,
 };
@@ -821,6 +920,10 @@ void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
     wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC);
     wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_SET_PRIMARIES);
     wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_SET_TF_POWER);
+    wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES);
+    wp_color_manager_v1_send_supported_feature(
+            resource, WP_COLOR_MANAGER_V1_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES);
+    wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME);
 
     wp_color_manager_v1_send_supported_tf_named(resource,
                                                 WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22);
@@ -828,6 +931,9 @@ void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
                                                 WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR);
     wp_color_manager_v1_send_supported_tf_named(resource,
                                                 WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB);
+    wp_color_manager_v1_send_supported_tf_named(
+            resource, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+    wp_color_manager_v1_send_supported_tf_named(resource, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG);
 
     wp_color_manager_v1_send_supported_primaries_named(resource,
                                                        WP_COLOR_MANAGER_V1_PRIMARIES_SRGB);

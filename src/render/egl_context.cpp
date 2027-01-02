@@ -6,6 +6,7 @@
 
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <drm_fourcc.h>
 #include <algorithm>
 #include <map>
 #include <mutex>
@@ -119,18 +120,20 @@ bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize, 
     m_display = display;
     if (!eglBindAPI(EGL_OPENGL_ES_API))
         return false;
+    const bool fp16 = format == DRM_FORMAT_ABGR16161616F;
+    const EGLint channelSize = fp16 ? 16 : 8;
     const EGLint attributes[] = {EGL_SURFACE_TYPE,
                                  alphaSize < 0 ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT,
                                  EGL_RENDERABLE_TYPE,
                                  EGL_OPENGL_ES2_BIT,
                                  EGL_RED_SIZE,
-                                 8,
+                                 channelSize,
                                  EGL_GREEN_SIZE,
-                                 8,
+                                 channelSize,
                                  EGL_BLUE_SIZE,
-                                 8,
+                                 channelSize,
                                  EGL_ALPHA_SIZE,
-                                 std::max(0, alphaSize),
+                                 fp16 ? 16 : std::max(0, alphaSize),
                                  EGL_NONE};
     EGLint count = 0;
     if (!eglChooseConfig(m_display, attributes, nullptr, 0, &count) || !count)
@@ -226,6 +229,19 @@ bool EglContext::supports(const char *extension) const
 bool EglContext::supportsGl(const char *extension) const
 {
     return hasExtension(m_glExtensions, extension);
+}
+
+bool EglContext::supportsFp16ColorBuffer() const
+{
+    EGLint red = 0, green = 0, blue = 0, alpha = 0;
+    if (!m_config || !eglGetConfigAttrib(m_display, m_config, EGL_RED_SIZE, &red)
+        || !eglGetConfigAttrib(m_display, m_config, EGL_GREEN_SIZE, &green)
+        || !eglGetConfigAttrib(m_display, m_config, EGL_BLUE_SIZE, &blue)
+        || !eglGetConfigAttrib(m_display, m_config, EGL_ALPHA_SIZE, &alpha))
+        return false;
+    return red >= 16 && green >= 16 && blue >= 16 && alpha >= 16
+            && (supportsGl("GL_EXT_color_buffer_float")
+                || supportsGl("GL_EXT_color_buffer_half_float"));
 }
 
 ScopedEglCurrent::ScopedEglCurrent(EglContext &context)

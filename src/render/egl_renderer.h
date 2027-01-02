@@ -151,6 +151,8 @@ public:
 
     const std::string &glesVersion() const { return m_context->glVersion(); }
 
+    bool supportsFp16ColorBuffer() const { return m_context->supportsFp16ColorBuffer(); }
+
 private:
     friend class EglRendererTestAccess;
 
@@ -207,6 +209,9 @@ private:
         GLint srcPower = -1;
         GLint dstTf = -1;
         GLint dstPower = -1;
+        GLint srcReference = -1;
+        GLint dstReference = -1;
+        GLint dstMaxLuminance = -1;
         float lastAlpha = -1;
         float lastSwizzle = -1;
         float lastHasAlpha = -1;
