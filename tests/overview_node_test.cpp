@@ -831,7 +831,7 @@ TEST(OverviewNode, SetContentOnlyInvalidatesChangedDesks)
     EXPECT_TRUE(renderer.previewDraws.empty());
 }
 
-TEST(OverviewNode, DeskBarBackdropBlurUsesStableNonZeroOwnerPerOutput)
+TEST(OverviewNode, DeskBarBackdropBlurLeavesOwnerZeroToReuseScratchTexture)
 {
     Fixture f;
     PreviewRenderer renderer;
@@ -846,24 +846,20 @@ TEST(OverviewNode, DeskBarBackdropBlurUsesStableNonZeroOwnerPerOutput)
     second.bounds = base::RectF(1000, 0, 800, 100);
     deskBar->setBars({first, second});
 
-    const auto paintOutput = [&](const char *name, const base::Rect &output) -> uint64_t {
+    const auto paintOutput = [&](const char *name, const base::Rect &output) {
         renderer.blurs.clear();
         renderer.setOutputContext({name, output, output.size(), 1, 0, 0, {}});
         renderer.frameTime = double(f.now);
         f.container->render(renderer);
-        EXPECT_FALSE(renderer.blurs.empty());
-        return renderer.blurs.empty() ? 0 : renderer.blurs.back().owner;
+        ASSERT_FALSE(renderer.blurs.empty());
+        EXPECT_EQ(0u, renderer.blurs.back().owner);
     };
 
-    const uint64_t ownerA1 = paintOutput("a", kViewport);
-    const uint64_t ownerB1 = paintOutput("b", secondOutput);
-    EXPECT_NE(0u, ownerA1);
-    EXPECT_NE(0u, ownerB1);
-    EXPECT_NE(ownerA1, ownerB1);
-
+    paintOutput("a", kViewport);
+    paintOutput("b", secondOutput);
     f.now += 16;
-    EXPECT_EQ(ownerA1, paintOutput("a", kViewport));
-    EXPECT_EQ(ownerB1, paintOutput("b", secondOutput));
+    paintOutput("a", kViewport);
+    paintOutput("b", secondOutput);
 }
 
 TEST(OverviewNode, DeskBarBackdropBottomInterpolatesSmoothlyOnResize)

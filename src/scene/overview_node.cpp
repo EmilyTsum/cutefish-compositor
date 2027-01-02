@@ -935,11 +935,6 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
                 });
             });
         });
-        std::erase_if(m_backdropBlurOwners, [&](const auto &entry) {
-            return std::none_of(bars.begin(), bars.end(), [&](const Bar &bar) {
-                return outputKey(bar.output) == entry.first;
-            });
-        });
     }
     m_bars = std::move(bars);
     m_motions = std::move(motions);
@@ -1025,14 +1020,6 @@ uint64_t OverviewDeskBarNode::previewSignature(const Bar &bar, uintptr_t deskId)
             include(window);
     }
     return seed;
-}
-
-uint64_t OverviewDeskBarNode::backdropBlurOwner(const Bar &bar) const
-{
-    uint64_t &owner = m_backdropBlurOwners[outputKey(bar.output)];
-    if (owner == 0)
-        owner = nextDamageId();
-    return owner;
 }
 
 void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &bar, int desk) const
@@ -1185,8 +1172,7 @@ void OverviewDeskBarNode::renderBackdrop(render::Renderer &renderer, const Bar &
         return;
     const base::RectF rect =
             base::RectF::fromEdges(output.left(), output.top(), output.right(), bottom);
-    renderer.drawBackgroundBlur(rect.toEnclosingRect(), 0, rect.toEnclosingRect(), {}, {},
-                                backdropBlurOwner(bar));
+    renderer.drawBackgroundBlur(rect.toEnclosingRect(), 0, rect.toEnclosingRect());
     renderer.fillRectF(rect, deskBarColors(m_darkMode).backdrop);
 }
 

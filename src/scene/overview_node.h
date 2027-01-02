@@ -328,7 +328,6 @@ private:
                        bool pressed, float opacity) const;
     void updatePreview(render::Renderer &renderer, const Bar &bar, int desk) const;
     uint64_t previewSignature(const Bar &bar, uintptr_t deskId) const;
-    uint64_t backdropBlurOwner(const Bar &bar) const;
 
     const OverviewNode *m_overview = nullptr;
     bool m_darkMode = false;
@@ -340,7 +339,6 @@ private:
     std::vector<const Node *> m_backdrop;
     std::vector<DeskContent> m_desks;
     mutable std::map<std::pair<std::string, uintptr_t>, Preview> m_previews;
-    mutable std::map<std::string, uint64_t> m_backdropBlurOwners;
     mutable OverviewChromeCache m_chromeCache;
 };
 

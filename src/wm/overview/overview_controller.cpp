@@ -192,24 +192,37 @@ void OverviewController::buildBars()
         const double aspect = output.bounds.width() / double(std::max(1, output.bounds.height()));
         double width = std::round(height * aspect);
         double newDesk = canAdd ? std::round(width / 2) : 0;
-        const auto total = [&] {
-            return count * width + (count - 1) * kBarSpacing
-                    + (canAdd ? kBarSpacing + newDesk : 0);
+        const int gaps = std::max(0, count - 1 + (canAdd ? 1 : 0));
+        double spacing = kBarSpacing;
+        const auto computeSizes = [&](double h) {
+            height = std::max(1.0, h);
+            width = std::max(1.0, std::round(height * aspect));
+            newDesk = canAdd ? std::max(1.0, std::round(width / 2)) : 0;
         };
-        const double spacingTotal = std::max(0, count - 1 + (canAdd ? 1 : 0)) * kBarSpacing;
-        const double room = work.width() - 2 * kMargin;
+        const auto total = [&] {
+            return count * width + gaps * spacing + newDesk;
+        };
+        const double room = std::max(0.0, double(work.width() - 2 * kMargin));
         const double itemsWidth = count * width + newDesk;
         if (total() > room && itemsWidth > 0) {
-            const double available = std::max(0.0, room - spacingTotal);
-            const double shrink = available / itemsWidth;
-            height = std::floor(height * shrink);
-            width = std::round(height * aspect);
-            newDesk = canAdd ? std::round(width / 2) : 0;
-            while (height > 1 && total() > room) {
-                --height;
-                width = std::round(height * aspect);
-                newDesk = canAdd ? std::round(width / 2) : 0;
+            const double minHeight = std::min(height, 16.0);
+            const double minWidth = std::max(1.0, std::round(minHeight * aspect));
+            const double minNewDesk = canAdd ? std::max(1.0, std::round(minWidth / 2)) : 0;
+            const double minItemsWidth = count * minWidth + minNewDesk;
+            if (gaps > 0 && gaps * spacing + minItemsWidth > room) {
+                const double unshrunkTotal = itemsWidth + gaps * spacing;
+                spacing = std::floor(spacing * (room / unshrunkTotal));
+                const double minTotalItems = count + (canAdd ? 1.0 : 0.0);
+                if (gaps * spacing + minTotalItems > room)
+                    spacing = std::max(0.0, std::floor((room - minTotalItems) / gaps));
             }
+            const double available = std::max(0.0, room - gaps * spacing);
+            const double shrink = available / itemsWidth;
+            computeSizes(std::floor(height * shrink));
+            while (height > 1 && total() > room)
+                computeSizes(height - 1);
+            if (gaps > 0 && total() > room)
+                spacing = std::max(0.0, std::floor((room - (count * width + newDesk)) / gaps));
         }
         double x = std::round(centerPixel(work).x() + 0.5 - total() / 2);
         const double y = top + margin;
@@ -221,7 +234,7 @@ void OverviewController::buildBars()
             desk.id = desks->deskAt(index)->id();
             bar.desks.push_back(std::move(desk));
             barDesks.push_back(desks->deskAt(index));
-            x += width + kBarSpacing;
+            x += width + spacing;
         }
         if (canAdd)
             bar.newDesk = base::RectF(x, y, newDesk, height);
@@ -399,14 +412,16 @@ void OverviewController::rebuild(bool animate, bool keepPlaces)
 void OverviewController::setWallpaperNodes(std::vector<const scene::Node *> nodes)
 {
     m_wallpapers = std::move(nodes);
+    if (isActive())
+        updateBackdrop();
 }
 
-void OverviewController::updateNodes(bool animate)
+void OverviewController::updateBackdrop()
 {
     const std::vector<Window *> &windows = m_manager->windows();
     std::vector<const scene::Node *> wallpapers;
     for (const scene::Node *wallpaper : m_wallpapers) {
-        if (wallpaper->isVisible())
+        if (wallpaper && wallpaper->isVisible())
             wallpapers.push_back(wallpaper);
     }
     std::vector<const scene::Node *> desktops;
@@ -414,35 +429,13 @@ void OverviewController::updateNodes(bool animate)
         if (layerFor(window) == StackingLayer::Desktop && window->isVisible() && window->node())
             desktops.push_back(window->node());
     }
-    std::vector<const scene::Node *> backdrop = wallpapers;
-    backdrop.insert(backdrop.end(), desktops.begin(), desktops.end());
-
-    std::vector<scene::OverviewNode::Item> items;
-    for (const Item &item : m_items) {
-        scene::OverviewNode::Item node;
-        node.windows.push_back(animationOf(item.window));
-        for (Window *window : windows) {
-            if (window != item.window && window->isVisible() && transientRoot(window) == item.window
-                && animationOf(window))
-                node.windows.push_back(animationOf(window));
-        }
-        node.to = item.bounds;
-        node.title = item.window->title();
-        items.push_back(std::move(node));
+    if (m_node) {
+        m_node->setBackdrop(wallpapers);
+        m_node->setFadingBackdrop(desktops);
     }
-    m_node->setBackdrop(wallpapers);
-    m_node->setFadingBackdrop(desktops);
-    m_node->setItems(std::move(items), animate);
-    int raised = -1;
-    for (size_t index = 0; index < m_items.size(); ++index) {
-        if (m_swipeTarget && m_items[index].window == m_swipeTarget)
-            raised = int(index);
-    }
-    m_node->setRaised(raised);
-    if (m_dragged >= 0)
-        m_node->setDragged(m_dragged, draggedBounds(m_pointer));
-
     if (m_bar) {
+        std::vector<const scene::Node *> backdrop = std::move(wallpapers);
+        backdrop.insert(backdrop.end(), desktops.begin(), desktops.end());
         DesksController *desks = m_manager->desks();
         std::vector<scene::OverviewDeskBarNode::DeskContent> contents;
         for (const auto &bar : m_barDesks) {
@@ -460,8 +453,36 @@ void OverviewController::updateNodes(bool animate)
                     contents[index].windows.push_back(animationOf(window));
             }
         }
-        m_bar->setContent(backdrop, std::move(contents));
+        m_bar->setContent(std::move(backdrop), std::move(contents));
     }
+}
+
+void OverviewController::updateNodes(bool animate)
+{
+    const std::vector<Window *> &windows = m_manager->windows();
+    std::vector<scene::OverviewNode::Item> items;
+    for (const Item &item : m_items) {
+        scene::OverviewNode::Item node;
+        node.windows.push_back(animationOf(item.window));
+        for (Window *window : windows) {
+            if (window != item.window && window->isVisible() && transientRoot(window) == item.window
+                && animationOf(window))
+                node.windows.push_back(animationOf(window));
+        }
+        node.to = item.bounds;
+        node.title = item.window->title();
+        items.push_back(std::move(node));
+    }
+    m_node->setItems(std::move(items), animate);
+    int raised = -1;
+    for (size_t index = 0; index < m_items.size(); ++index) {
+        if (m_swipeTarget && m_items[index].window == m_swipeTarget)
+            raised = int(index);
+    }
+    m_node->setRaised(raised);
+    if (m_dragged >= 0)
+        m_node->setDragged(m_dragged, draggedBounds(m_pointer));
+    updateBackdrop();
     updateChrome();
 }
 
