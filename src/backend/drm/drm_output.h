@@ -207,7 +207,17 @@ public:
     void setHdrVisible(bool visible);
     void setEdidHdrLuminance(float minLuminance, float maxLuminance, float maxFall = 0.0f);
     bool hdrActive() const { return m_hdrState.active(); }
-    bool hdrCapable() const { return !m_hdrRejected && isHdrCapable(m_hdrCapabilities, m_activeHdrFormat); }
+    HdrPixelFormat advertisedHdrFormat() const
+    {
+        return m_activeHdrFormat != HdrPixelFormat::Sdr
+                ? m_activeHdrFormat
+                : (m_scanoutFormat == 0 ? negotiateHdrPixelFormat(m_hdrCapabilities)
+                                        : HdrPixelFormat::Sdr);
+    }
+    bool hdrCapable() const
+    {
+        return !m_hdrRejected && isHdrCapable(m_hdrCapabilities, advertisedHdrFormat());
+    }
     core::ColorDescription outputColorDescription(const core::ColorDescription &sdr) const
     {
         return hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat, m_hdrState.active(),
@@ -217,7 +227,7 @@ public:
     {
         if (m_hdrRejected)
             return sdr;
-        return advertisedHdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat, sdr);
+        return advertisedHdrOutputDescription(m_hdrCapabilities, advertisedHdrFormat(), sdr);
     }
     HdrPixelFormat hdrPixelFormat() const { return m_activeHdrFormat; }
     uint32_t scanoutFormat() const { return m_scanoutFormat; }
