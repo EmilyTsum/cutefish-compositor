@@ -753,16 +753,19 @@ void DisplayRuntime::bindFrames()
         binding.subscriptions.push_back(
                 output->hdrActiveChanged.connect([this, model, output, baseOutputColor] {
                     model->colorDescription = output->outputColorDescription(baseOutputColor);
-                    model->advertisedColorDescription =
+                    const auto nextAdvertised =
                             output->advertisedColorDescription(baseOutputColor);
-                    auto views = compositor.outputViews();
-                    for (auto &view : views) {
-                        if (view.id == model->displayId) {
-                            view.colorDescription = model->advertisedColorDescription;
-                            break;
+                    if (!model->advertisedColorDescription.effectivelyEquals(nextAdvertised)) {
+                        model->advertisedColorDescription = nextAdvertised;
+                        auto views = compositor.outputViews();
+                        for (auto &view : views) {
+                            if (view.id == model->displayId) {
+                                view.colorDescription = model->advertisedColorDescription;
+                                break;
+                            }
                         }
+                        compositor.setOutputViews(std::move(views));
                     }
-                    compositor.setOutputViews(std::move(views));
                     cursor.refresh();
                 }));
         output->setKeepCarriedFrame(startupCoverPending);

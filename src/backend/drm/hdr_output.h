@@ -34,6 +34,13 @@ struct HdrOutputCapabilities {
     float edidMinLuminance = 0.0f;
     float edidMaxLuminance = 0.0f;
     float edidMaxFall = 0.0f;
+    // Live EDR headroom from kernel sysfs (`fp16_headroom_milli / 1000.0`),
+    // 0 when unavailable (falls back to EDID panel peak).
+    float liveHeadroom = 0.0f;
+    // Current SDR white luminance in cd/m² derived from internal panel
+    // backlight brightness (`panelMax * brightness / max_brightness`),
+    // 0 when unavailable (falls back to pqReferenceLuminance).
+    float currentSdrLuminance = 0.0f;
 };
 
 uint32_t hdrPixelFormat(HdrPixelFormat format);
@@ -43,14 +50,15 @@ HdrPixelFormat activeHdrPixelFormat(uint32_t scanoutFormat,
 bool isHdrCapable(const HdrOutputCapabilities &capabilities, HdrPixelFormat activeFormat);
 float panelMinLuminance(const HdrOutputCapabilities &capabilities);
 float panelMaxLuminance(const HdrOutputCapabilities &capabilities);
+bool shouldUpdateAdvertisedHeadroom(float previousRatio, float nextRatio);
 
 // Hysteresis is frame based so it is deterministic in both the compositor and
-// unit tests. A single HDR frame enables the mode, while three consecutive SDR
-// frames are required before dropping it.
+// unit tests. A single HDR frame enables the mode, while 45 consecutive SDR
+// frames (~0.75s at 60Hz) are required before dropping it to prevent ping-pong.
 class HdrOutputState
 {
 public:
-    explicit HdrOutputState(unsigned dropDwellFrames = 3)
+    explicit HdrOutputState(unsigned dropDwellFrames = 45)
         : m_dropDwellFrames(dropDwellFrames)
     {
     }
@@ -69,7 +77,7 @@ public:
 private:
     bool m_active = false;
     unsigned m_sdrFrames = 0;
-    unsigned m_dropDwellFrames = 3;
+    unsigned m_dropDwellFrames = 45;
 };
 
 struct HdrStaticMetadata {

@@ -74,14 +74,33 @@ TEST(HdrColorMath, ToneMapIsMonotonicAndPreservesSdr)
               core::toneMapToPeak(8.0f, 100.0f, 500.0f));
 
     // SDR highlight shoulder (outputPeak == referenceWhite) maps 1.0, 2.0, 4.0
-    // strictly monotonically below the SDR ceiling without collapsing to white.
+    // strictly monotonically below the SDR ceiling without collapsing to white
+    // and keeps SDR white near 0.975 instead of dimming to 0.90.
     const float m1 = core::toneMapToPeak(1.0f, 80.0f, 80.0f);
     const float m2 = core::toneMapToPeak(2.0f, 80.0f, 80.0f);
     const float m4 = core::toneMapToPeak(4.0f, 80.0f, 80.0f);
-    EXPECT_GT(m1, 0.8f);
+    EXPECT_NEAR(m1, 0.975f, 1e-4f);
     EXPECT_LT(m1, m2);
     EXPECT_LT(m2, m4);
     EXPECT_LT(m4, 1.0f);
+
+    // Unbounded ext_linear -> ext_linear (e.g. Display P3 -> BT.2020 FP16 EDR)
+    // soft-knee rolls off values exceeding target headroom instead of hard clipping.
+    auto srcLinear = core::ColorDescription::displayP3();
+    srcLinear.transferFunction = core::TransferFunction::Linear;
+    srcLinear.referenceLuminance = 100.0f;
+    srcLinear.maxLuminance = 200.0f;
+    auto dstLinear = core::ColorDescription::bt2020();
+    dstLinear.transferFunction = core::TransferFunction::Linear;
+    dstLinear.referenceLuminance = 100.0f;
+    dstLinear.maxLuminance = 263.0f;
+    const auto linToLin = core::ColorConversion::between(srcLinear, dstLinear);
+    EXPECT_NEAR(linToLin.apply(1.0f, 1.0f, 1.0f)[0], 1.0f, 1e-4f);
+    const auto high1 = linToLin.apply(4.0f, 4.0f, 4.0f);
+    const auto high2 = linToLin.apply(8.0f, 8.0f, 8.0f);
+    EXPECT_GT(high1[0], 2.1f);
+    EXPECT_LT(high1[0], high2[0]);
+    EXPECT_LT(high2[0], 2.63f);
 
     // Chromaticity-preserving highlight shoulder for HDR -> SDR capture.
     auto hdrLinear = core::ColorDescription::srgb();
@@ -177,9 +196,10 @@ TEST(HdrOutput, AdvertisesHdrHeadroomWhileKmsRemainsSdrIdle)
     EXPECT_EQ(advertised.transferFunction, core::TransferFunction::Linear);
     EXPECT_FLOAT_EQ(advertised.referenceLuminance, 100.0f);
     EXPECT_NEAR(advertised.maxLuminance, 496.743f, 0.05f);
-    EXPECT_NEAR(advertised.minLuminance, 1.980f, 0.01f);
+    // Advertised black floor is clamped to <= 0.2 cd/m² so clients do not lift shadows.
+    EXPECT_FLOAT_EQ(advertised.minLuminance, 0.2f);
     EXPECT_NEAR(advertised.masteringMaxLuminance, 496.743f, 0.05f);
-    EXPECT_NEAR(advertised.masteringMinLuminance, 1.980f, 0.01f);
+    EXPECT_FLOAT_EQ(advertised.masteringMinLuminance, 0.2f);
     EXPECT_GT(advertised.maxLuminance / advertised.referenceLuminance, 4.9f);
 
     // Active KMS HDR description also uses the parsed panel peak rather than 10000 nits.
@@ -208,6 +228,55 @@ TEST(HdrOutput, FallsBackToSafeLuminancesWhenEdidHdrMissing)
     EXPECT_FLOAT_EQ(advertised.referenceLuminance, 203.0f);
     EXPECT_FLOAT_EQ(advertised.maxLuminance, 1000.0f);
     EXPECT_FLOAT_EQ(advertised.minLuminance, 0.05f);
+}
+
+TEST(HdrOutput, DynamicEdrHeadroomAndBacklightAdvertisement)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.primaryFormats = {{DRM_FORMAT_ABGR16161616F, {}}};
+    caps.eglFp16 = true;
+    caps.fp16LinearInPq = true;
+    caps.pqReferenceLuminance = 100;
+    caps.hasColorspace = true;
+    caps.hasHdrMetadata = true;
+    caps.edidMinLuminance = 1.980f;
+    caps.edidMaxLuminance = 496.743f;
+    caps.liveHeadroom = 1.75f;
+    caps.currentSdrLuminance = 188.76f;
+
+    const auto sdr = core::ColorDescription::displayP3();
+    const auto format = backend::HdrPixelFormat::ExtendedLinearFp16;
+
+    // Renderer HDR description tracks live kernel fp16_headroom_milli ramp.
+    const auto active = backend::hdrOutputDescription(caps, format, true, sdr);
+    EXPECT_FLOAT_EQ(active.referenceLuminance, 100.0f);
+    EXPECT_NEAR(active.maxLuminance, 175.0f, 0.05f);
+    EXPECT_NEAR(active.masteringMaxLuminance, 175.0f, 0.05f);
+
+    // Wayland advertisement reflects backlight-based potential headroom.
+    const auto advertised = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_NEAR(advertised.referenceLuminance, 188.76f, 0.05f);
+    EXPECT_NEAR(advertised.maxLuminance, 496.743f, 0.05f);
+    EXPECT_FLOAT_EQ(advertised.minLuminance, 0.2f);
+    EXPECT_NEAR(advertised.maxLuminance / advertised.referenceLuminance, 2.6316f, 0.01f);
+
+    // Debounce helper ignores < 2% jitter, triggers on >= 2% change or 1.0x crossing.
+    EXPECT_FALSE(backend::shouldUpdateAdvertisedHeadroom(2.63f, 2.65f));
+    EXPECT_TRUE(backend::shouldUpdateAdvertisedHeadroom(2.63f, 2.70f));
+    EXPECT_TRUE(backend::shouldUpdateAdvertisedHeadroom(1.0f, 1.01f));
+    EXPECT_TRUE(backend::shouldUpdateAdvertisedHeadroom(1.01f, 1.0f));
+}
+
+TEST(HdrOutput, DefaultHysteresisDwellPreventsShortPingPong)
+{
+    backend::HdrOutputState state;
+    EXPECT_TRUE(state.update(true));
+    for (int i = 0; i < 44; ++i) {
+        EXPECT_FALSE(state.update(false));
+        EXPECT_TRUE(state.active());
+    }
+    EXPECT_TRUE(state.update(false));
+    EXPECT_FALSE(state.active());
 }
 
 } // namespace cutefish
