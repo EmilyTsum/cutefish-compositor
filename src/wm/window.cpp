@@ -15,6 +15,7 @@
 #include "scene/surface_node.h"
 #include "scene/window_animation.h"
 #include "wm/activation.h"
+#include "wm/toplevel_event_handler.h"
 #include "wm/transient_manager.h"
 #include "wm/window_manager.h"
 #include "wm/window_observer.h"
@@ -579,9 +580,24 @@ void Window::setResizingInternal(bool resizing)
     if (resizing == m_resizing)
         return;
     m_resizing = resizing;
+    if (!resizing)
+        m_hasPendingResizeConfigure = false;
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node))
+        animation->setInteractiveResizing(resizing);
     forEachObserver(this, m_observers, [this, resizing](WindowObserver *observer) {
         observer->onWindowResizingChanged(this, resizing);
     });
+}
+
+void Window::setHasPendingResizeConfigure(bool pending)
+{
+    m_hasPendingResizeConfigure = pending;
+}
+
+void Window::notifyResizeConfigureCommitted()
+{
+    if (m_manager && m_manager->eventHandler())
+        m_manager->eventHandler()->onResizeConfigureCommitted(this);
 }
 
 void Window::setRestoringFromDragInternal(bool restoring)

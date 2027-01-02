@@ -19,12 +19,13 @@ namespace {
 
 constexpr double kCrossFadeContentShare = 1.0 / 3;
 
-base::Rect subtreeBounds(const Node *node)
+base::Rect subtreeBounds(const Node *node, bool revealHidden = false)
 {
     base::Rect bounds = node->absolutePaintBounds();
     for (const Node *child : node->children()) {
-        if (child->isVisible())
-            bounds = bounds.united(subtreeBounds(child));
+        const auto *surface = dynamic_cast<const SurfaceNode *>(child);
+        if (child->isVisible() || (revealHidden && surface && surface->isHiddenWithWindow()))
+            bounds = bounds.united(subtreeBounds(child, revealHidden));
     }
     return bounds;
 }
@@ -89,12 +90,13 @@ base::Rect WindowAnimation::absolutePaintBounds() const
             .united(m_to.toEnclosingRect());
 }
 
-base::Rect WindowAnimation::textureCoverage() const
+base::Rect WindowAnimation::textureCoverage(bool revealHidden) const
 {
     base::Rect coverage = absoluteGeometry();
     for (const auto *child : children()) {
-        if (child->isVisible())
-            coverage = coverage.united(subtreeBounds(child));
+        const auto *surface = dynamic_cast<const SurfaceNode *>(child);
+        if (child->isVisible() || (revealHidden && surface && surface->isHiddenWithWindow()))
+            coverage = coverage.united(subtreeBounds(child, revealHidden));
     }
     return coverage.adjusted(-64, -64, 64, 64);
 }
@@ -117,7 +119,7 @@ bool WindowAnimation::redrawsSubtree(const base::Rect &viewport, double scale) c
 {
     if (!isVisible() || m_closing || m_type == Type::Minimize)
         return false;
-    if (m_style == Style::None && settled() && !children().empty())
+    if ((m_style == Style::None || m_interactiveResizing) && settled() && !children().empty())
         return false;
     const base::Rect coverage = textureCoverage();
     if (!animating() && !viewport.isEmpty() && !coverage.intersects(viewport))
@@ -680,6 +682,41 @@ void WindowAnimation::render(render::Renderer &renderer) const
     }
 
     const bool frozen = !m_external && (m_closing || m_type == Type::Minimize) && !isPresentedHidden();
+    if (frozen && !m_texture && m_type == Type::Minimize && !m_closing && !children().empty()
+        && !absoluteGeometry().isEmpty()) {
+        for (const Node *child : children()) {
+            if (const auto *visual = dynamic_cast<const WindowVisualNode *>(child))
+                m_visual = visual->state();
+        }
+        const base::Rect coverage = textureCoverage(/*revealHidden=*/true);
+        const bool blurSuppressed =
+                renderer.suppressBackgroundBlur || presentedScaled() || m_presentedAt;
+        const uint64_t backdropScope = renderer.backdropScope;
+        if (renderer.renderToTexture(m_texture, coverage, base::Rect(), [&] {
+                renderer.backdropScope = backdropScope;
+                const bool suppressed = renderer.suppressWindowOutlines;
+                const bool wasBlurSuppressed = renderer.suppressBackgroundBlur;
+                const bool revealed = renderer.revealHiddenSurfaces;
+                renderer.suppressWindowOutlines = true;
+                renderer.suppressBackgroundBlur = blurSuppressed;
+                renderer.revealHiddenSurfaces = true;
+                renderSubtree(renderer);
+                renderer.revealHiddenSurfaces = revealed;
+                renderer.suppressBackgroundBlur = wasBlurSuppressed;
+                renderer.suppressWindowOutlines = suppressed;
+            })) {
+            m_texture->label = "window snapshot";
+            m_textureReusable = false;
+            m_directBackdrop = false;
+            m_textureBlurSuppressed = blurSuppressed;
+            m_textureMipmapped = false;
+            m_textureScale = renderer.rasterScale();
+            m_textureViewport = outputViewport(renderer, *this);
+            m_textureRootRevision = sceneRoot(*this).revision();
+            m_coverage = coverage;
+            m_textureBounds = absoluteGeometry();
+        }
+    }
     if (frozen && !m_texture) {
         m_snapshot = nullptr;
         m_landingSnapshot = nullptr;
@@ -693,7 +730,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
             if (const auto *visual = dynamic_cast<const WindowVisualNode *>(child))
                 m_visual = visual->state();
         }
-        const base::Rect coverage = textureCoverage();
+        const base::Rect coverage = textureCoverage(isPresentedHidden());
         const base::Rect viewport = renderer.outputContext().logicalViewport;
         if (!animating() && !m_presentedAt && !viewport.isEmpty() && !coverage.intersects(viewport))
             return;
@@ -727,9 +764,10 @@ void WindowAnimation::render(render::Renderer &renderer) const
         } else {
             swapStashedTexture(blurSuppressed);
         }
-        if (m_style == Style::None && settled() && !renderer.capturing && !children().empty()
-            && !renderer.suppressBackgroundBlur) {
+        if ((m_style == Style::None || m_interactiveResizing) && settled() && !renderer.capturing
+            && !children().empty() && !renderer.suppressBackgroundBlur) {
             m_texture.reset();
+            m_stashedTexture.reset();
             m_textureReusable = false;
             m_directBackdrop = false;
             Node::render(renderer);

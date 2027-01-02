@@ -636,6 +636,110 @@ TEST_F(SnapshotReuse, AWindowWithNoOpaqueSurfaceIsDrawnThroughItsSnapshot)
     }
 }
 
+TEST_F(SnapshotReuse, InteractiveResizeDrawsDirectlyWithoutSnapshotReallocation)
+{
+    const int initialCaptures = renderer.captures;
+    window->setInteractiveResizing(true);
+    EXPECT_FALSE(window->redrawsSubtree(scene.root()->geometry(), 1));
+
+    // Opaque and translucent surfaces both bypass offscreen snapshots while settled and resizing.
+    for (const bool opaque : {true, false}) {
+        surface->setOpaque(opaque);
+        for (int step = 1; step <= 4; ++step) {
+            const base::Size size(400 + step * 10, 300 + step * 5);
+            window->setGeometry(base::Rect(base::Point(100, 100), size));
+            surface->setGeometry(base::Rect(base::Point(0, 0), size));
+            surface->notifyDamage(base::Rect(base::Point(0, 0), size));
+            scene.render(renderer);
+            EXPECT_EQ(renderer.captures, initialCaptures);
+        }
+    }
+
+    // Unsettled windows (e.g. non-unit opacity) still use their offscreen snapshot path.
+    window->setOpacity(0.5f);
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, initialCaptures + 1);
+    window->setOpacity(1.0f);
+
+    // Ending interactive resize restores normal snapshot caching.
+    window->setInteractiveResizing(false);
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, initialCaptures + 2);
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, initialCaptures + 2);
+}
+
+TEST(WindowAnimation, MinimizeAfterDirectInteractiveResizeCapturesSnapshotAndRunsToCompletion)
+{
+    int64_t now = 0;
+    scene::Scene scene;
+    SnapshotRenderer renderer;
+    auto *node = static_cast<Animation *>(scene.root()->addChild(std::make_unique<Animation>([&] {
+        return now;
+    })));
+    const base::Rect initialBounds(100, 100, 400, 300);
+    node->setGeometry(initialBounds);
+    node->finish();
+    auto *surface = static_cast<scene::SurfaceNode *>(
+            node->addChild(std::make_unique<scene::SurfaceNode>()));
+    const std::vector<uint8_t> pixels(440 * 320 * 4, 255);
+    surface->setGeometry({0, 0, 400, 300});
+    surface->setOpaque(true);
+    surface->setTexture(std::make_shared<testsupport::FakeTexture>(
+            base::Size(400, 300), pixels.data(), 400 * 4, render::PixelFormat::Rgba8888));
+    scene.render(renderer);
+    ASSERT_EQ(renderer.captures, 1);
+
+    // Direct interactive resize clears the cached snapshot texture.
+    const base::Rect resizedBounds(100, 100, 440, 320);
+    node->setInteractiveResizing(true);
+    node->setGeometry(resizedBounds);
+    surface->setGeometry({0, 0, 440, 320});
+    surface->setTexture(std::make_shared<testsupport::FakeTexture>(
+            base::Size(440, 320), pixels.data(), 440 * 4, render::PixelFormat::Rgba8888));
+    scene.render(renderer);
+    ASSERT_EQ(renderer.captures, 1);
+
+    // Minimizing immediately before another cached frame is drawn must capture once and animate.
+    node->setInteractiveResizing(false);
+    surface->setHiddenWithWindow(true);
+    surface->setVisible(false);
+    node->setVisible(false);
+    const base::Rect slot(500, 900, 48, 36);
+    node->start(Type::Minimize, resizedBounds, slot);
+    node->setHoldAtEnd(true);
+    std::vector<ui::Bitmap> snapshots;
+    int landed = 0;
+    node->setFinishedCallback([&] {
+        EXPECT_EQ(snapshots.size(), 2u);
+        ++landed;
+    });
+    node->requestSnapshot(
+            [&](const ui::Bitmap &image) {
+                snapshots.push_back(image);
+            },
+            220);
+
+    scene.render(renderer);
+    EXPECT_TRUE(node->isRunning());
+    EXPECT_EQ(renderer.captures, 2);
+    ASSERT_EQ(snapshots.size(), 1u);
+    EXPECT_EQ(snapshots.front().size(), base::Size(220, 160));
+
+    now = 100;
+    scene.render(renderer);
+    EXPECT_TRUE(node->isRunning());
+    EXPECT_EQ(renderer.captures, 2);
+
+    now = Animation::duration(Type::Minimize, resizedBounds, slot);
+    scene.render(renderer);
+    EXPECT_FALSE(node->isRunning());
+    EXPECT_TRUE(node->isHolding());
+    ASSERT_EQ(snapshots.size(), 2u);
+    EXPECT_EQ(snapshots.back().size(), slot.size());
+    EXPECT_EQ(landed, 1);
+}
+
 TEST_F(SnapshotReuse, APlanePromotionIsNeverKeptForALaterFrame)
 {
     surface->setPromotedToOverlay(true);

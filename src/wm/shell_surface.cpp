@@ -58,6 +58,8 @@ ShellSurface::ScopedConfigure::~ScopedConfigure()
         m_shellSurface->configure();
     if (*m_alive && m_shellSurface->m_window) {
         m_shellSurface->updateWindowBoundsFromClient();
+        if (m_consumeSettlingResizeEdge)
+            m_shellSurface->m_settlingResizeEdge = ResizeEdge::None;
         m_shellSurface->updateFromWindowGeometry();
     }
 }
@@ -202,6 +204,10 @@ bool ShellSurface::acknowledgeConfigure(uint32_t serial)
         m_pendingOriginOffset += config.originOffset;
         m_pendingResizeEdge = config.resizeEdge;
         m_acknowledgedConfigure = config.state;
+        if (m_pendingResizeSerial && config.serial == *m_pendingResizeSerial) {
+            m_pendingResizeSerial.reset();
+            m_pendingResizeCommitGeneration = m_resizeConfigureGeneration;
+        }
         if (config.popupBounds)
             m_pendingPopupBounds = config.popupBounds;
         if (config.serial == serial)
@@ -476,64 +482,87 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
     if (!m_committed)
         return;
     const CommittedState committed = *std::exchange(m_committed, std::nullopt);
+    const std::shared_ptr<ShellSurface *> self = m_self;
 
-    ScopedConfigure scoped(this, false);
+    {
+        ScopedConfigure scoped(this, false);
 
-    applyCommittedState(committed);
+        const bool hadSettlingResizeEdge = m_settlingResizeEdge != ResizeEdge::None;
+        applyCommittedState(committed);
+        const bool justEnteredSettling =
+                !hadSettlingResizeEdge && m_settlingResizeEdge != ResizeEdge::None;
 
-    if (committed.decorationRemoval) {
-        if (m_window) {
-            m_window->setDecorated(decorationMode() == DecorationMode::ServerSide);
-            scoped.setNeedsConfigure();
+        const base::Size visibleSize = visibleBounds().size();
+        const bool contentOrGeometryChanged =
+                m_surface->lastCommitAttachedBuffer() || visibleSize != m_committedVisibleSize;
+        m_committedVisibleSize = visibleSize;
+        if (m_window
+            && (contentOrGeometryChanged
+                || (justEnteredSettling && visibleSize == m_window->contentBounds().size()))) {
+            scoped.setConsumeSettlingResizeEdge();
         }
-    }
 
-    const bool hasContents = m_surface->hasContents();
-
-    if (m_role == Role::Popup) {
-        if (hasContents && !m_popupMapped)
-            mapPopup();
-        else if (!hasContents && m_popupMapped)
-            unmapPopup();
-        else if (m_popupMapped)
-            updatePopupPosition();
-        return;
-    }
-
-    if (!m_window) {
-        if (!hasContents) {
-            // xdg-shell: the first commit has no buffer and asks for the initial configure.
-            if (!m_initialConfigureSent) {
-                m_initialConfigureSent = true;
-                m_initialOutput = isPositionManaged() ? m_manager->outputForNewWindow() : base::Rect();
-                configure();
+        if (committed.decorationRemoval) {
+            if (m_window) {
+                m_window->setDecorated(decorationMode() == DecorationMode::ServerSide);
+                scoped.setNeedsConfigure();
             }
+        }
+
+        const bool hasContents = m_surface->hasContents();
+
+        if (m_role == Role::Popup) {
+            if (hasContents && !m_popupMapped)
+                mapPopup();
+            else if (!hasContents && m_popupMapped)
+                unmapPopup();
+            else if (m_popupMapped)
+                updatePopupPosition();
             return;
         }
-        mapToplevel();
-        return;
+
+        if (!m_window) {
+            if (!hasContents) {
+                // xdg-shell: the first commit has no buffer and asks for the initial configure.
+                if (!m_initialConfigureSent) {
+                    m_initialConfigureSent = true;
+                    m_initialOutput = isPositionManaged() ? m_manager->outputForNewWindow() : base::Rect();
+                    configure();
+                }
+                return;
+            }
+            mapToplevel();
+            return;
+        }
+
+        if (!hasContents) {
+            unmapToplevel();
+            return;
+        }
+
+        // A client's render thread can attach an old-size frame after the configure ack.
+        const bool resized = m_boundsTransitionOldContentSize.isEmpty()
+                || surface->contentSize() != m_boundsTransitionOldContentSize;
+        const auto &ack = committed.acknowledgedConfigure;
+        const bool acknowledged = !m_configureCallback
+                || (ack && (ack->size.isEmpty() || ack->size == m_window->contentBounds().size())
+                    && ack->stateType == m_window->presentedStateType());
+        // A viewport can resize the content without a new buffer.
+        const bool newContent = surface->lastCommitAttachedBuffer()
+                || !m_boundsTransitionOldContentSize.isEmpty();
+        if (acknowledged && newContent && resized)
+            markBoundsContentReady();
+        else if (acknowledged && ack && ack->size.isEmpty())
+            awaitSizeChoice();
+        updateChildPopupPositions();
     }
 
-    if (!hasContents) {
-        unmapToplevel();
-        return;
+    if (*self && m_window && committed.resizeConfigureGeneration != 0
+        && committed.resizeConfigureGeneration == m_resizeConfigureGeneration
+        && !m_pendingResizeSerial && m_pendingResizeCommitGeneration == 0) {
+        m_window->setHasPendingResizeConfigure(false);
+        m_window->notifyResizeConfigureCommitted();
     }
-
-    // A client's render thread can attach an old-size frame after the configure ack.
-    const bool resized = m_boundsTransitionOldContentSize.isEmpty()
-            || surface->contentSize() != m_boundsTransitionOldContentSize;
-    const auto &ack = committed.acknowledgedConfigure;
-    const bool acknowledged = !m_configureCallback
-            || (ack && (ack->size.isEmpty() || ack->size == m_window->contentBounds().size())
-                && ack->stateType == m_window->presentedStateType());
-    // A viewport can resize the content without a new buffer.
-    const bool newContent = surface->lastCommitAttachedBuffer()
-            || !m_boundsTransitionOldContentSize.isEmpty();
-    if (acknowledged && newContent && resized)
-        markBoundsContentReady();
-    else if (acknowledged && ack && ack->size.isEmpty())
-        awaitSizeChoice();
-    updateChildPopupPositions();
 }
 
 void ShellSurface::markBoundsContentReady()
@@ -653,6 +682,14 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
         m_fullscreenOutputName.clear();
     CF_DEBUG(cfCompositor) << "xdg toplevel state:" << m_applicationId << toString(oldType) << "->"
                          << toString(window->stateType()) << window->bounds();
+    if (!window->isResizing() || !window->state()->isNormal()) {
+        const bool hadResizeEdge =
+                m_activeResizeEdge != ResizeEdge::None || m_settlingResizeEdge != ResizeEdge::None;
+        m_activeResizeEdge = ResizeEdge::None;
+        m_settlingResizeEdge = ResizeEdge::None;
+        if (hadResizeEdge)
+            updateFromWindowGeometry();
+    }
     if (window->isDragged() && window->state()->isNormal())
         m_clientChoosesNormalSize = false;
     const base::Size targetSize = window->contentBounds().size();
@@ -685,10 +722,23 @@ void ShellSurface::onWindowActivationChanged(Window *window, bool)
     configure();
 }
 
-void ShellSurface::onWindowResizingChanged(Window *window, bool)
+void ShellSurface::onWindowResizingChanged(Window *window, bool resizing)
 {
     if (window != m_window)
         return;
+    if (resizing) {
+        if (m_manager->eventHandler()->draggedWindow() == m_window)
+            m_activeResizeEdge = m_manager->eventHandler()->draggedEdge();
+        m_settlingResizeEdge = ResizeEdge::None;
+        updateFromWindowGeometry();
+    } else {
+        m_pendingResizeSerial.reset();
+        m_pendingResizeCommitGeneration = 0;
+        ++m_resizeConfigureGeneration;
+        m_window->setHasPendingResizeConfigure(false);
+        if (!m_configureCallback)
+            m_activeResizeEdge = ResizeEdge::None;
+    }
     configure();
 }
 
@@ -755,6 +805,12 @@ void ShellSurface::configure()
     }
 
     m_pendingConfigs.push_back(Config {serial, originOffset, resizeEdge, state});
+    if (m_window && state.resizing) {
+        m_pendingResizeSerial = serial;
+        m_pendingResizeCommitGeneration = 0;
+        ++m_resizeConfigureGeneration;
+        m_window->setHasPendingResizeConfigure(true);
+    }
     if (m_pendingConfigs.size() > 100) {
         CF_WARNING(cfCompositor) << "Outstanding xdg configure acknowledgements:"
                                 << m_pendingConfigs.size();
@@ -772,6 +828,7 @@ std::function<void()> ShellSurface::onSurfaceCommitRequested(compositor::Surface
         .originOffset = std::exchange(m_pendingOriginOffset, base::Point()),
         .resizeEdge = m_pendingResizeEdge,
         .acknowledgedConfigure = m_acknowledgedConfigure,
+        .resizeConfigureGeneration = std::exchange(m_pendingResizeCommitGeneration, 0),
         .decorationRemoval = std::exchange(m_decorationRemovalPending, false),
         .popupBounds = std::exchange(m_pendingPopupBounds, std::nullopt),
     };
@@ -788,6 +845,11 @@ void ShellSurface::applyCommittedState(const CommittedState &state)
     m_maximumSize = state.maximumSize;
     m_originOffset += state.originOffset;
     m_resizeEdge = state.resizeEdge;
+    if (m_activeResizeEdge != ResizeEdge::None && (!m_window || !m_window->isResizing())
+        && state.resizeEdge == ResizeEdge::None && m_pendingConfigs.empty()
+        && state.acknowledgedConfigure && !state.acknowledgedConfigure->resizing) {
+        m_settlingResizeEdge = std::exchange(m_activeResizeEdge, ResizeEdge::None);
+    }
     if (state.popupBounds)
         m_popupBounds = *state.popupBounds;
 
@@ -859,6 +921,7 @@ void ShellSurface::mapToplevel()
     else if (!m_window->state()->isMinimized())
         m_manager->activation()->activateForClient(m_window);
     m_configuredContentBounds = m_window->contentBounds();
+    m_committedVisibleSize = visible.size();
     updateChildPopupPositions();
 
     CF_DEBUG(cfCompositor) << "xdg toplevel mapped:" << m_applicationId << m_title
@@ -891,8 +954,16 @@ void ShellSurface::resetConfigureState()
     m_pendingOriginOffsetAccumulator = base::Point();
     m_resizeEdge = ResizeEdge::None;
     m_pendingResizeEdge = ResizeEdge::None;
+    m_activeResizeEdge = ResizeEdge::None;
+    m_settlingResizeEdge = ResizeEdge::None;
+    m_pendingResizeSerial.reset();
+    m_pendingResizeCommitGeneration = 0;
+    ++m_resizeConfigureGeneration;
+    if (m_window)
+        m_window->setHasPendingResizeConfigure(false);
     m_pendingPopupBounds.reset();
     m_configuredContentBounds = base::Rect();
+    m_committedVisibleSize = base::Size();
     m_boundsTransitionOldContentSize = base::Size();
     m_clientChoosesNormalSize = false;
     stopAwaitingContent();

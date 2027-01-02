@@ -96,17 +96,23 @@ Insets ShellSurface::clientInputInsets() const
                    content.height() - (input.top() + input.height())};
 }
 
+ResizeEdge ShellSurface::effectiveResizeEdge() const
+{
+    return m_activeResizeEdge != ResizeEdge::None ? m_activeResizeEdge : m_resizeEdge;
+}
+
 base::Point ShellSurface::surfaceOriginForWindow() const
 {
+    const ResizeEdge resizeEdge = effectiveResizeEdge();
     base::Rect visible = visibleBounds();
-    if (m_resizeEdge != ResizeEdge::None && m_surface && !m_surface->contentSize().isEmpty())
+    if (resizeEdge != ResizeEdge::None && m_surface && !m_surface->contentSize().isEmpty())
         visible.setSize(visible.topLeft().isOrigin()
                                 ? m_surface->contentSize()
                                 : clientExteriorInsets().inset(m_surface->contentSize()));
     const base::Size windowSize = m_window->contentBounds().size();
 
     base::Point anchor;
-    switch (m_resizeEdge) {
+    switch (resizeEdge) {
     case ResizeEdge::None:
         // A snap can finish before the client commits the configure that cancels the drag offset.
         if (!isSnappedStateType(m_window->presentedStateType()) || m_window->isResizing())
@@ -161,7 +167,12 @@ void ShellSurface::updateWindowBoundsFromClient()
     } else {
         const base::Size oldSize = bounds.size();
         bounds.setSize(m_window->frameInsets().outset(size));
-        if (m_surface->resizeAnchor() == compositor::ResizeAnchor::Center) {
+        if (m_settlingResizeEdge != ResizeEdge::None) {
+            if (isLeftEdge(m_settlingResizeEdge))
+                bounds.translate(oldSize.width() - bounds.width(), 0);
+            if (isTopEdge(m_settlingResizeEdge))
+                bounds.translate(0, oldSize.height() - bounds.height());
+        } else if (m_surface->resizeAnchor() == compositor::ResizeAnchor::Center) {
             // Halves of the difference: an integer centre would drift a pixel on every odd-sized step.
             bounds.translate((oldSize.width() - bounds.width()) / 2,
                              (oldSize.height() - bounds.height()) / 2);
