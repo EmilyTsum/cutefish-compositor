@@ -123,7 +123,7 @@ void seat_get_touch(wl_client *client, wl_resource *resource, uint32_t id)
     setImplementation(touchResource, &touch_implementation,
                       std::make_unique<input::Touch>(
                               new WaylandTouchDelegate(touchResource, data->serialTracker,
-                                                       data->seat->selection()),
+                                                       data->seat->selection(), data->seat),
                               data->seat));
 }
 

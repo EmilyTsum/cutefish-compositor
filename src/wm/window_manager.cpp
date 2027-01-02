@@ -797,6 +797,16 @@ Window *WindowManager::createWindow(compositor::Surface *rootSurface, const Wind
     const ShellWindowMetadata *metadata = shellMetadata(rootSurface);
     if (window->isPopup()) {
         window->setBounds(base::Rect(init.origin, size));
+    } else if (window->isPictureInPicture()) {
+        base::Rect area = workAreaForOutput(init.output);
+        if (area.isEmpty())
+            area = workAreaForOutput(outputForNewWindow());
+        constexpr int inset = 16;
+        base::Rect bounds(area.right() - size.width() - inset,
+                          area.bottom() - size.height() - inset, size.width(), size.height());
+        if (!area.isEmpty())
+            adjustBoundsToFit(area, &bounds);
+        window->setBounds(bounds);
     } else if (window->role() == WindowRole::Sheet && window->transientParent()) {
         window->setBounds(base::Rect(base::Point(), size));
         placeSheet(window);
@@ -885,7 +895,8 @@ void WindowManager::rememberPlacement(const Window *window)
 {
     const compositor::Surface *surface = window->rootSurface();
     if (!surface || surface->restoreId().empty() || window->applicationId().empty()
-        || window->isPopup() || window->isShellWindow() || window->transientParent()) {
+        || window->isPopup() || window->isPictureInPicture() || window->isShellWindow()
+        || window->transientParent()) {
         return;
     }
     const WindowState *state = window->state();

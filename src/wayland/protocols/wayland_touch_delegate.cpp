@@ -9,6 +9,7 @@
 
 #include <wayland-server-protocol.h>
 
+#include "input/seat.h"
 #include "wayland/serial_tracker.h"
 #include "wayland/server_util.h"
 
@@ -16,8 +17,10 @@ namespace cutefish::wayland {
 
 WaylandTouchDelegate::WaylandTouchDelegate(wl_resource *touchResource,
                                            SerialTracker *serialTracker,
-                                           clipboard::SelectionController *selection)
-    : m_touchResource(touchResource)
+                                           clipboard::SelectionController *selection,
+                                           input::Seat *seat)
+    : m_seat(seat)
+    , m_touchResource(touchResource)
     , m_serialTracker(serialTracker)
     , m_selection(selection ? selection->weakPtr() : nullptr)
 {
@@ -41,6 +44,8 @@ void WaylandTouchDelegate::onTouchDown(compositor::Surface *surface, input::Time
     if (!surfaceResource)
         return;
     const uint32_t serial = m_serialTracker->nextSerial(SerialTracker::TOUCH_DOWN);
+    if (m_seat)
+        m_seat->recordTouchSerial(id, serial);
     // A touch is a user action, as a click is: the client may cite it to
     // activate a window.
     m_serialTracker->recordActivationSerial(serial, m_touchResource);

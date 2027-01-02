@@ -30,6 +30,7 @@
 #include <xdg-activation-v1-client-protocol.h>
 #include <xdg-dialog-v1-client-protocol.h>
 #include <xdg-shell-client-protocol.h>
+#include <xx-pip-v1-client-protocol.h>
 
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
@@ -54,7 +55,9 @@
 #include "wayland/serial_tracker.h"
 #include "wayland/server.h"
 #include "wm/activation.h"
+#include "wm/desks/desks_controller.h"
 #include "wm/shell_surface.h"
+#include "wm/stacking.h"
 #include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -98,6 +101,9 @@ struct XdgWindow {
     xdg_surface *xdgSurface = nullptr;
     xdg_toplevel *toplevel = nullptr;
     xdg_popup *popup = nullptr;
+    xx_pip_v1 *pip = nullptr;
+    std::vector<base::Size> pipSizes;
+    std::vector<std::string> pipEvents;
     wl_buffer *buffer = nullptr;
 
     std::vector<uint32_t> surfaceConfigures;
@@ -117,7 +123,10 @@ struct XdgWindow {
 
 const xdg_surface_listener surfaceListener = {
         [](void *data, xdg_surface *, uint32_t serial) {
-            static_cast<XdgWindow *>(data)->surfaceConfigures.push_back(serial);
+            auto *window = static_cast<XdgWindow *>(data);
+            if (window->pip)
+                window->pipEvents.push_back("surface");
+            window->surfaceConfigures.push_back(serial);
         },
 };
 
@@ -169,6 +178,7 @@ struct Client {
     wl_pointer *pointer = nullptr;
     wl_touch *touch = nullptr;
     xdg_wm_base *wmBase = nullptr;
+    xx_pip_shell_v1 *pipShell = nullptr;
     xdg_wm_dialog_v1 *dialogManager = nullptr;
     std::map<std::string, std::pair<uint32_t, uint32_t>> globals;
 
@@ -205,6 +215,8 @@ struct Client {
                 registry, globals["wl_compositor"].first, &wl_compositor_interface, 4));
         shm = static_cast<wl_shm *>(
                 wl_registry_bind(registry, globals["wl_shm"].first, &wl_shm_interface, 1));
+        pipShell = static_cast<xx_pip_shell_v1 *>(wl_registry_bind(
+                registry, globals.at("xx_pip_shell_v1").first, &xx_pip_shell_v1_interface, 1));
         if (globals.contains("xdg_wm_base")) {
             wmBase = static_cast<xdg_wm_base *>(
                     wl_registry_bind(registry, globals["xdg_wm_base"].first, &xdg_wm_base_interface,
@@ -238,6 +250,8 @@ struct Client {
             wl_seat_destroy(seat);
         if (dialogManager)
             xdg_wm_dialog_v1_destroy(dialogManager);
+        if (pipShell)
+            xx_pip_shell_v1_destroy(pipShell);
         if (wmBase)
             xdg_wm_base_destroy(wmBase);
         wl_shm_destroy(shm);
@@ -337,6 +351,27 @@ struct Client {
         return window;
     }
 
+    XdgWindow *makePip()
+    {
+        XdgWindow *window = makeXdgSurface();
+        window->pip = xx_pip_shell_v1_get_pip(pipShell, window->xdgSurface);
+        static const xx_pip_v1_listener listener = {
+                [](void *data, xx_pip_v1 *) { ++static_cast<XdgWindow *>(data)->closes; },
+                [](void *data, xx_pip_v1 *, int32_t width, int32_t height) {
+                    auto *window = static_cast<XdgWindow *>(data);
+                    window->pipEvents.push_back("bounds");
+                    window->bounds.emplace_back(width, height);
+                },
+                [](void *data, xx_pip_v1 *, int32_t width, int32_t height) {
+                    auto *window = static_cast<XdgWindow *>(data);
+                    window->pipEvents.push_back("size");
+                    window->pipSizes.emplace_back(width, height);
+                },
+        };
+        xx_pip_v1_add_listener(window->pip, &listener, window);
+        return window;
+    }
+
     XdgWindow *makeToplevel()
     {
         XdgWindow *window = makeXdgSurface();
@@ -368,6 +403,10 @@ struct Client {
 
     void destroyWindowObjects(XdgWindow *window)
     {
+        if (window->pip) {
+            xx_pip_v1_destroy(window->pip);
+            window->pip = nullptr;
+        }
         if (window->popup) {
             xdg_popup_destroy(window->popup);
             window->popup = nullptr;
@@ -500,6 +539,7 @@ protected:
         ASSERT_TRUE(wayland::createShmGlobal(server.display(), &compositor));
         ASSERT_TRUE(wayland::createSeatGlobal(server.display(), waylandSeat.get()));
         ASSERT_TRUE(wayland::createXdgShellGlobal(server.display(), xdgShell.get()));
+        ASSERT_TRUE(wayland::createPipShellGlobal(server.display()));
         ASSERT_TRUE(wayland::createXdgDialogGlobal(server.display()));
         ASSERT_TRUE(wayland::createWindowHintsGlobal(server.display(), &windowManager));
         wayland::PrivilegedClients privileged(server.display());
@@ -553,6 +593,363 @@ TEST_F(XdgShellProtocolTest, TheRegistryListsXdgWmBase)
     run([&](Client &c) {
         ASSERT_TRUE(c.globals.contains("xdg_wm_base"));
         EXPECT_EQ(wayland::kXdgWmBaseVersion, c.globals["xdg_wm_base"].second);
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipUsesAnXdgConfigureAndFloatsAcrossDesks)
+{
+    run([&](Client &c) {
+        ASSERT_EQ(1u, c.globals.at("xx_pip_shell_v1").second);
+        auto *parent = c.makeMappedToplevel({400, 300});
+        auto *pip = c.makePip();
+        xx_pip_v1_set_app_id(pip->pip, "video");
+        xx_pip_v1_set_origin(pip->pip, parent->surface);
+        xx_pip_v1_set_origin_rect(pip->pip, -50, 0, UINT32_MAX, 100);
+        c.sync();
+        EXPECT_TRUE(pip->surfaceConfigures.empty());
+        wl_surface_commit(pip->surface);
+        c.sync();
+        EXPECT_EQ((std::vector<std::string>{"bounds", "size", "surface"}), pip->pipEvents);
+        ASSERT_EQ(1u, pip->surfaceConfigures.size());
+        EXPECT_EQ(kOutput.size(), pip->bounds.back());
+        EXPECT_EQ(base::Size(0, 0), pip->pipSizes.back());
+        check([&] {
+            EXPECT_EQ(1u, windowManager.windows().size());
+        });
+        c.ackAndAttach(pip, {240, 135});
+        check([&] {
+            ASSERT_EQ(2u, windowManager.windows().size());
+            auto *window = windowManager.windows().back();
+            EXPECT_TRUE(window->isPictureInPicture());
+            EXPECT_EQ("video", window->applicationId());
+            EXPECT_EQ(base::Rect(544, 449, 240, 135), window->bounds());
+            EXPECT_EQ(wm::StackingLayer::AlwaysOnTop, wm::layerFor(window));
+            EXPECT_TRUE(window->skipTaskbar());
+            EXPECT_FALSE(window->isActive());
+            EXPECT_EQ(nullptr, window->transientParent());
+            auto *desks = windowManager.desks();
+            EXPECT_TRUE(desks->isVisibleOnAllDesks(window));
+            auto *other = desks->newDesk(wm::DesksCreationRemovalSource::Keyboard);
+            ASSERT_NE(nullptr, other);
+            desks->activateDesk(other, wm::DesksSwitchSource::DeskSwitchShortcut);
+            EXPECT_TRUE(onlyWindow()->isDeskHidden());
+            EXPECT_TRUE(window->isVisible());
+            EXPECT_FALSE(window->isDeskHidden());
+        });
+        c.destroyWindowObjects(parent);
+        xx_pip_v1_set_app_id(pip->pip, "new-id");
+        c.sync();
+        check([&] {
+            ASSERT_NE(nullptr, onlyWindow());
+            EXPECT_EQ("new-id", onlyWindow()->applicationId());
+            onlyWindow()->requestClose();
+            EXPECT_TRUE(windowManager.windows().empty());
+        });
+        c.sync();
+        EXPECT_EQ(1, pip->closes);
+        // Closed is terminal even when the client hasn't destroyed the role yet.
+        xx_pip_v1_set_origin(pip->pip, pip->surface);
+        wl_surface_commit(pip->surface);
+        c.sync();
+        EXPECT_EQ(0, wl_display_get_error(c.display));
+        check([&] { EXPECT_TRUE(windowManager.windows().empty()); });
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsAnExistingRole)
+{
+    run([&](Client &c) {
+        auto *window = c.makeToplevel();
+        window->pip = xx_pip_shell_v1_get_pip(c.pipShell, window->xdgSurface);
+        const wl_interface *interface = nullptr;
+        EXPECT_EQ(uint32_t(XX_PIP_SHELL_V1_ERROR_ROLE), c.syncExpectingError(&interface));
+        EXPECT_EQ(&xx_pip_shell_v1_interface, interface);
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipCannotBeReplacedWithAToplevel)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        window->toplevel = xdg_surface_get_toplevel(window->xdgSurface);
+        EXPECT_EQ(uint32_t(XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsAPendingAttachment)
+{
+    run([&](Client &c) {
+        auto *window = c.makeXdgSurface();
+        window->buffer = c.makeBuffer({20, 20});
+        wl_surface_attach(window->surface, window->buffer, 0, 0);
+        window->pip = xx_pip_shell_v1_get_pip(c.pipShell, window->xdgSurface);
+        EXPECT_EQ(uint32_t(XX_PIP_SHELL_V1_ERROR_ALREADY_CONSTRUCTED), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsACommittedBuffer)
+{
+    run([&](Client &c) {
+        auto *window = c.makeXdgSurface();
+        window->buffer = c.makeBuffer({20, 20});
+        wl_surface_attach(window->surface, window->buffer, 0, 0);
+        wl_surface_commit(window->surface);
+        window->pip = xx_pip_shell_v1_get_pip(c.pipShell, window->xdgSurface);
+        EXPECT_EQ(uint32_t(XX_PIP_SHELL_V1_ERROR_ALREADY_CONSTRUCTED), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsDamageBeforeConfigure)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        wl_surface_damage_buffer(window->surface, 0, 0, 10, 10);
+        EXPECT_EQ(uint32_t(XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsAnAttachmentBeforeAck)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        window->buffer = c.makeBuffer({20, 20});
+        wl_surface_attach(window->surface, window->buffer, 0, 0);
+        EXPECT_EQ(uint32_t(XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsItsOwnOrigin)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        xx_pip_v1_set_origin(window->pip, window->surface);
+        const wl_interface *interface = nullptr;
+        EXPECT_EQ(uint32_t(XX_PIP_V1_ERROR_INVALID_ORIGIN), c.syncExpectingError(&interface));
+        EXPECT_EQ(&xx_pip_v1_interface, interface);
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsInvalidResizeEdgesEvenBeforeMap)
+{
+    run([&](Client &c) {
+        c.bindSeat();
+        auto *window = c.makePip();
+        xx_pip_v1_resize(window->pip, c.seat, 42, 3);
+        EXPECT_EQ(uint32_t(XX_PIP_V1_ERROR_INVALID_RESIZE_EDGE), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsSizesOutsideAcknowledgedBounds)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        xdg_surface_ack_configure(window->xdgSurface, window->lastSerial());
+        window->buffer = c.makeBuffer({801, 100});
+        wl_surface_attach(window->surface, window->buffer, 0, 0);
+        wl_surface_commit(window->surface);
+        const wl_interface *interface = nullptr;
+        EXPECT_EQ(uint32_t(XX_PIP_V1_ERROR_INVALID_SIZE), c.syncExpectingError(&interface));
+        EXPECT_EQ(&xx_pip_v1_interface, interface);
+        check([&] { EXPECT_TRUE(windowManager.windows().empty()); });
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipBoundsChangeEvenWhenTheCurrentSizeStillFits)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        c.ackAndAttach(window, {200, 100});
+        check([&] { windowManager.setWorkArea({0, 24, 800, 576}); });
+        c.sync();
+        ASSERT_EQ(2u, window->surfaceConfigures.size());
+        EXPECT_EQ(base::Size(800, 576), window->bounds.back());
+        EXPECT_EQ(base::Size(200, 100), window->pipSizes.back());
+        xdg_surface_ack_configure(window->xdgSurface, window->lastSerial());
+        wl_surface_commit(window->surface);
+        c.sync();
+        check([&] {
+            windowManager.setWorkArea({0, 24, 160, 120});
+            EXPECT_TRUE(base::Rect(0, 24, 160, 120).contains(onlyWindow()->bounds()));
+        });
+        c.sync();
+        ASSERT_EQ(3u, window->surfaceConfigures.size());
+        EXPECT_EQ(base::Size(160, 120), window->bounds.back());
+        EXPECT_EQ(base::Size(160, 100), window->pipSizes.back());
+        // Until ack, the previous dimensions are still valid.
+        wl_surface_commit(window->surface);
+        c.sync();
+        EXPECT_EQ(0, wl_display_get_error(c.display));
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipRejectsARepeatedConfigureAck)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        ASSERT_EQ(1u, window->surfaceConfigures.size());
+        xdg_surface_ack_configure(window->xdgSurface, window->lastSerial());
+        xdg_surface_ack_configure(window->xdgSurface, window->lastSerial());
+        EXPECT_EQ(uint32_t(XDG_SURFACE_ERROR_INVALID_SERIAL), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipMustBeDestroyedBeforeItsXdgSurface)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        xdg_surface_destroy(window->xdgSurface);
+        window->xdgSurface = nullptr;
+        EXPECT_EQ(uint32_t(XDG_SURFACE_ERROR_DEFUNCT_ROLE_OBJECT), c.syncExpectingError());
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipSurvivesTheUnderlyingSurfaceGoingAwayFirst)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        c.ackAndAttach(window, {160, 90});
+        wl_surface_destroy(window->surface);
+        window->surface = nullptr;
+        xx_pip_v1_set_app_id(window->pip, "defunct");
+        c.destroyWindowObjects(window);
+        c.sync();
+        EXPECT_EQ(0, wl_display_get_error(c.display));
+        check([&] { EXPECT_TRUE(windowManager.windows().empty()); });
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipUnmapResetsTheRoleAndRequiresANewConfigure)
+{
+    run([&](Client &c) {
+        auto *window = c.makePip();
+        xx_pip_shell_v1_destroy(c.pipShell);
+        c.pipShell = nullptr;
+        xx_pip_v1_set_app_id(window->pip, "old");
+        wl_surface_commit(window->surface);
+        c.sync();
+        xdg_surface_set_window_geometry(window->xdgSurface, 5, 5, 190, 90);
+        c.ackAndAttach(window, {200, 100});
+        check([&] {
+            ASSERT_NE(nullptr, onlyWindow());
+            EXPECT_EQ(base::Size(190, 90), onlyWindow()->bounds().size());
+        });
+        wl_surface_attach(window->surface, nullptr, 0, 0);
+        wl_surface_commit(window->surface);
+        c.sync();
+        check([&] { EXPECT_TRUE(windowManager.windows().empty()); });
+        ASSERT_EQ(1u, window->surfaceConfigures.size());
+        wl_surface_commit(window->surface);
+        c.sync();
+        ASSERT_EQ(2u, window->surfaceConfigures.size());
+        c.ackAndAttach(window, {200, 100});
+        check([&] {
+            ASSERT_NE(nullptr, onlyWindow());
+            EXPECT_EQ(base::Size(200, 100), onlyWindow()->bounds().size());
+            EXPECT_TRUE(onlyWindow()->applicationId().empty());
+            EXPECT_TRUE(onlyWindow()->isAlwaysOnTop());
+        });
+        c.destroyWindowObjects(window);
+        c.sync();
+        EXPECT_EQ(0, wl_display_get_error(c.display));
+        check([&] { EXPECT_TRUE(windowManager.windows().empty()); });
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipMoveAndResizeRequireTheLivePressOnThatWindow)
+{
+    run([&](Client &c) {
+        c.bindSeat();
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        c.ackAndAttach(window, {200, 100});
+        check([&] {
+            manager.onPointerMotionAbsolute(at(1), base::PointF(650, 500));
+            manager.onPointerButton(at(2), BTN_LEFT, true);
+        });
+        c.sync();
+        const auto press = c.lastButtonSerial;
+        ASSERT_NE(0u, press);
+        xx_pip_v1_move(window->pip, c.seat, window->lastSerial());
+        c.sync();
+        check([&] { EXPECT_FALSE(windowManager.eventHandler()->isDragging()); });
+        xx_pip_v1_move(window->pip, c.seat, press);
+        c.sync();
+        check([&] {
+            ASSERT_TRUE(windowManager.eventHandler()->isDragging());
+            manager.onPointerMotionAbsolute(at(3), base::PointF(550, 400));
+            manager.onPointerButton(at(4), BTN_LEFT, false);
+            EXPECT_EQ(base::Rect(484, 384, 200, 100), onlyWindow()->bounds());
+            manager.onPointerButton(at(5), BTN_LEFT, true);
+        });
+        c.sync();
+        ASSERT_NE(press, c.lastButtonSerial);
+        xx_pip_v1_resize(window->pip, c.seat, press, XX_PIP_V1_RESIZE_EDGE_TOP_LEFT);
+        c.sync();
+        check([&] { EXPECT_FALSE(windowManager.eventHandler()->isDragging()); });
+        xx_pip_v1_resize(window->pip, c.seat, c.lastButtonSerial, XX_PIP_V1_RESIZE_EDGE_TOP_LEFT);
+        c.sync();
+        check([&] {
+            EXPECT_EQ(wm::ResizeEdge::TopLeft, windowManager.eventHandler()->draggedEdge());
+            manager.onPointerMotionAbsolute(at(6), base::PointF(500, 380));
+        });
+        c.sync();
+        EXPECT_EQ(base::Size(250, 120), window->pipSizes.back());
+        c.destroyWindowObjects(window);
+        c.sync();
+        check([&] {
+            EXPECT_FALSE(windowManager.eventHandler()->isDragging());
+            EXPECT_TRUE(windowManager.windows().empty());
+            manager.onPointerButton(at(7), BTN_LEFT, false);
+        });
+    });
+}
+
+TEST_F(XdgShellProtocolTest, PipTouchMoveIsCancelledOnUnmap)
+{
+    run([&](Client &c) {
+        c.bindSeat();
+        c.bindTouch();
+        auto *window = c.makePip();
+        wl_surface_commit(window->surface);
+        c.sync();
+        c.ackAndAttach(window, {200, 100});
+        check([&] {
+            manager.onTouchDown(at(1), 4, base::PointF(0.8, 0.9));
+            manager.onTouchFrame(at(1));
+        });
+        c.sync();
+        const auto previous = c.lastTouchDownSerial;
+        ASSERT_NE(0u, previous);
+        check([&] {
+            manager.onTouchUp(at(2), 4);
+            manager.onTouchFrame(at(2));
+            manager.onTouchDown(at(3), 4, base::PointF(0.8, 0.9));
+            manager.onTouchFrame(at(3));
+        });
+        c.sync();
+        ASSERT_NE(previous, c.lastTouchDownSerial);
+        xx_pip_v1_move(window->pip, c.seat, previous);
+        c.sync();
+        check([&] { EXPECT_FALSE(windowManager.eventHandler()->isDragging()); });
+        xx_pip_v1_move(window->pip, c.seat, c.lastTouchDownSerial);
+        c.sync();
+        EXPECT_EQ(1, c.touchCancels);
+        check([&] { EXPECT_TRUE(windowManager.eventHandler()->isTouchDrag()); });
+        wl_surface_attach(window->surface, nullptr, 0, 0);
+        wl_surface_commit(window->surface);
+        c.sync();
+        check([&] { EXPECT_FALSE(windowManager.eventHandler()->isDragging()); });
     });
 }
 

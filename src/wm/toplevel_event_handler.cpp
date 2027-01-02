@@ -104,7 +104,7 @@ bool ToplevelEventHandler::beginDrag(Window *window, ResizeEdge edge,
                                 << (touchId ? "touch point" : "pointer") << touchId.value_or(-1);
     window->setDraggedInternal(true);
     window->setResizingInternal(edge != ResizeEdge::None);
-    if (edge == ResizeEdge::None)
+    if (edge == ResizeEdge::None && !window->isPictureInPicture())
         m_snapController->begin(window, pointerPosition);
     CF_DEBUG(cfCompositor) << "drag started:" << toString(edge) << "from"
                           << window->bounds();

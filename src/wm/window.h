@@ -46,6 +46,8 @@ public:
 
     WindowType type() const { return m_type; }
 
+    bool isPictureInPicture() const { return m_type == WindowType::PictureInPicture; }
+
     bool isPopup() const { return m_type == WindowType::Popup; }
 
     uint64_t id() const { return m_id; }
@@ -298,7 +300,7 @@ public:
 
     void setAlwaysOnTop(bool alwaysOnTop);
 
-    bool isAboveDock() const { return m_surfaceAboveDock; }
+    bool isAboveDock() const { return !isPictureInPicture() && m_surfaceAboveDock; }
 
     // For a panel's popup: stacked under the panel rather than over it and
     // the dock. The shell's own.
@@ -321,6 +323,7 @@ private:
     friend class WindowState;
     friend class ToplevelEventHandler;
 
+    void notifyWorkAreaChanged();
     void setActiveInternal(bool active);
     void setResizingInternal(bool resizing);
     void setDraggedInternal(bool dragged);

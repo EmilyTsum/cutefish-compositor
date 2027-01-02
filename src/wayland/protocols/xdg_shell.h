@@ -72,6 +72,8 @@ private:
 
 wl_global* createXdgShellGlobal(wl_display* display, WaylandXdgShell* shell);
 
+wl_global* createPipShellGlobal(wl_display* display);
+
 // Null when the xdg_surface it belongs to has already been destroyed.
 wm::ShellSurface* shellSurfaceForToplevel(wl_resource* toplevelResource);
 

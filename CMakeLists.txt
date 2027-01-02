@@ -89,6 +89,10 @@ cutefish_wayland_protocol(xdg-activation-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/xdg-activation/xdg-activation-v1.xml)
 cutefish_wayland_protocol(xdg-shell
     ${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml)
+# Chromium 162.0.8253.0, third_party/wayland-protocols/unstable/pip.
+# The draft in wayland-protocols !132 has a different wire format.
+cutefish_wayland_protocol(xx-pip-v1
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocols/xx-pip-v1.xml)
 cutefish_wayland_protocol(xdg-decoration
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml)
 cutefish_wayland_protocol(xdg-dialog-v1
@@ -166,6 +170,7 @@ add_library(cutefish-protocols STATIC
     ${ext-image-capture-source-v1_SOURCES} ${ext-image-copy-capture-v1_SOURCES}
     ${ext-foreign-toplevel-list-v1_SOURCES}
     ${xdg-activation-v1_SOURCES}
+    ${xx-pip-v1_SOURCES}
     ${appmenu_SOURCES}
     ${gtk-shell_SOURCES}
     ${primary-selection-unstable-v1_SOURCES}

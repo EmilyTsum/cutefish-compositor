@@ -29,6 +29,7 @@ struct MenuBarPolicy {
 enum class WindowType {
     Normal,
     Popup,
+    PictureInPicture,
 };
 
 enum class WindowStateType {

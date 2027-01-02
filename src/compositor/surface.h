@@ -163,6 +163,11 @@ public:
     const std::shared_ptr<MenuModel> &dockMenu() const { return m_dockMenu; }
     void setDockMenu(std::shared_ptr<MenuModel> menu);
 
+    // A role awaiting its initial configure can reject even an attachment
+    // replaced before commit.
+    void setBufferAccessError(std::function<void()> error) { m_bufferAccessError = std::move(error); }
+    bool hasAttachedOrCommittedBuffer() const;
+
     void attach(const std::shared_ptr<Buffer> &buffer, const base::Point &offset);
     void damage(const base::Rect &rect);
     void damageBuffer(const base::Rect &rect);
@@ -441,6 +446,7 @@ private:
     SubSurface *m_subSurface = nullptr; // Owned by the wl_resource.
     bool m_hadSubSurfaceRole = false;
     bool m_hasRole = false;
+    std::function<void()> m_bufferAccessError;
     bool m_hasFractionalScale = false;
     bool m_hasViewport = false;
     std::unique_ptr<scene::Node> m_detachedNode;

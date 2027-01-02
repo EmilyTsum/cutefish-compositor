@@ -242,6 +242,23 @@ std::optional<Seat::TouchPoint> Seat::touchPointOn(const compositor::Surface *ro
     return newest;
 }
 
+// Each wl_touch binding receives a distinct serial for the same contact.
+// Lifting or cancelling the contact retires all of them, even if its id is reused.
+void Seat::recordTouchSerial(int32_t id, uint32_t serial)
+{
+    if (auto it = m_touchPoints.find(id); it != m_touchPoints.end())
+        it->second.serials.push_back(serial);
+}
+
+bool Seat::isTouchSerial(int32_t id, uint32_t serial) const
+{
+    const auto it = m_touchPoints.find(id);
+    if (it == m_touchPoints.end())
+        return false;
+    const auto &serials = it->second.serials;
+    return std::find(serials.begin(), serials.end(), serial) != serials.end();
+}
+
 void Seat::takeTouchPoint(int32_t id)
 {
     if (m_wasShutdown || !m_touchPoints.contains(id))
