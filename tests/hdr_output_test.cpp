@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+
 #include <drm_fourcc.h>
 
 #include "backend/drm/hdr_output.h"
@@ -279,6 +281,116 @@ TEST(HdrOutput, DefaultHysteresisDwellPreventsShortPingPong)
     }
     EXPECT_TRUE(state.update(false));
     EXPECT_FALSE(state.active());
+}
+
+TEST(HdrOutput, MaxHeadroomCapsAdvertisedPeakWithoutAffectingActiveRendering)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.primaryFormats = {{DRM_FORMAT_ABGR16161616F, {}}};
+    caps.eglFp16 = true;
+    caps.fp16LinearInPq = true;
+    caps.pqReferenceLuminance = 100;
+    caps.hasColorspace = true;
+    caps.hasHdrMetadata = true;
+    caps.edidMinLuminance = 1.980f;
+    caps.edidMaxLuminance = 497.0f;
+    caps.liveHeadroom = 1.5f;
+    caps.currentSdrLuminance = 94.0f;
+
+    const auto sdr = core::ColorDescription::displayP3();
+    const auto format = backend::HdrPixelFormat::ExtendedLinearFp16;
+
+    // maxHeadroom == 0 (old kernel / absent sysfs): uncapped panel peak.
+    caps.maxHeadroom = 0.0f;
+    const auto uncapped = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FLOAT_EQ(uncapped.referenceLuminance, 94.0f);
+    EXPECT_FLOAT_EQ(uncapped.maxLuminance, 497.0f);
+    EXPECT_FLOAT_EQ(uncapped.masteringMaxLuminance, 497.0f);
+
+    // maxHeadroom == 2.0 at low brightness (94 nits): caps both maxLuminance and
+    // masteringMaxLuminance to 188 nits, while active rendering still uses liveHeadroom.
+    caps.maxHeadroom = 2.0f;
+    const auto cappedLow = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FLOAT_EQ(cappedLow.referenceLuminance, 94.0f);
+    EXPECT_FLOAT_EQ(cappedLow.maxLuminance, 188.0f);
+    EXPECT_FLOAT_EQ(cappedLow.masteringMaxLuminance, 188.0f);
+
+    const auto active = backend::hdrOutputDescription(caps, format, true, sdr);
+    EXPECT_FLOAT_EQ(active.referenceLuminance, 100.0f);
+    EXPECT_FLOAT_EQ(active.maxLuminance, 150.0f);
+    EXPECT_FLOAT_EQ(active.masteringMaxLuminance, 150.0f);
+
+    // High brightness (350 nits) with maxHeadroom == 2.0 stays clamped to panelPeak (497).
+    caps.currentSdrLuminance = 350.0f;
+    const auto cappedHigh = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FLOAT_EQ(cappedHigh.referenceLuminance, 350.0f);
+    EXPECT_FLOAT_EQ(cappedHigh.maxLuminance, 497.0f);
+    EXPECT_FLOAT_EQ(cappedHigh.masteringMaxLuminance, 497.0f);
+
+    // maxHeadroom == 1.0 disables advertised HDR headroom (max == reference).
+    caps.currentSdrLuminance = 94.0f;
+    caps.maxHeadroom = 1.0f;
+    const auto oneX = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FLOAT_EQ(oneX.referenceLuminance, 94.0f);
+    EXPECT_FLOAT_EQ(oneX.maxLuminance, 94.0f);
+    EXPECT_FLOAT_EQ(oneX.masteringMaxLuminance, 94.0f);
+
+    // Tiny > 1.0 headroom at very low brightness (1 nit, 1.005x) must never exceed
+    // the kernel cap (e.g. bumping to 2 nits would falsely advertise 2.0x).
+    caps.currentSdrLuminance = 1.0f;
+    caps.maxHeadroom = 1.005f;
+    const auto slightHdr = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FLOAT_EQ(slightHdr.referenceLuminance, 1.0f);
+    EXPECT_LE(slightHdr.maxLuminance, 1.005f + 1e-5f);
+    EXPECT_FLOAT_EQ(slightHdr.masteringMaxLuminance, slightHdr.maxLuminance);
+}
+
+TEST(HdrOutput, AdvertisedColorUpdateDetectsPinnedRatioBrightnessChanges)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.primaryFormats = {{DRM_FORMAT_ABGR16161616F, {}}};
+    caps.eglFp16 = true;
+    caps.fp16LinearInPq = true;
+    caps.pqReferenceLuminance = 100;
+    caps.hasColorspace = true;
+    caps.hasHdrMetadata = true;
+    caps.edidMaxLuminance = 497.0f;
+    caps.maxHeadroom = 2.0f;
+
+    const auto sdr = core::ColorDescription::displayP3();
+    const auto format = backend::HdrPixelFormat::ExtendedLinearFp16;
+
+    caps.currentSdrLuminance = 94.0f;
+    const auto at94 = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    caps.currentSdrLuminance = 149.0f;
+    const auto at149 = backend::advertisedHdrOutputDescription(caps, format, sdr);
+
+    // Ratio stays 2.0x, but reference (94 -> 149) and max (188 -> 298) changed >= 2%.
+    EXPECT_FLOAT_EQ(at94.maxLuminance / at94.referenceLuminance, 2.0f);
+    EXPECT_FLOAT_EQ(at149.maxLuminance / at149.referenceLuminance, 2.0f);
+    EXPECT_TRUE(backend::shouldUpdateAdvertisedColor(at94, at149));
+
+    // Tiny < 2% jitter at pinned ratio does not trigger re-advertisement.
+    caps.currentSdrLuminance = 94.5f;
+    const auto at94_5 = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FALSE(backend::shouldUpdateAdvertisedColor(at94, at94_5));
+
+    // Small maxHeadroom change (2.0 -> 2.02) still produces a distinct ColorDescription
+    // so bypassing the 2% backlight debounce in onEdrMaxHeadroomEvent propagates to clients.
+    caps.currentSdrLuminance = 94.0f;
+    caps.maxHeadroom = 2.02f;
+    const auto at202 = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_FALSE(at94.effectivelyEquals(at202));
+
+    // Wire-level HDR <-> SDR transition (496 -> 497 on a 497-nit panel) is never
+    // suppressed by the 2% / 1.005 debounce.
+    caps.maxHeadroom = 0.0f;
+    caps.currentSdrLuminance = 496.0f;
+    const auto at496 = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    caps.currentSdrLuminance = 497.0f;
+    const auto at497 = backend::advertisedHdrOutputDescription(caps, format, sdr);
+    EXPECT_TRUE(backend::shouldUpdateAdvertisedColor(at496, at497));
+    EXPECT_TRUE(backend::shouldUpdateAdvertisedColor(at497, at496));
 }
 
 } // namespace cutefish

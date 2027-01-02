@@ -349,7 +349,10 @@ private:
     // this output.
     void initEdrSysfsMonitoring();
     void stopEdrSysfsMonitoring();
+    void stopEdrHeadroomMonitoring();
+    void stopEdrMaxHeadroomMonitoring();
     void onEdrHeadroomEvent(uint32_t events = 0);
+    void onEdrMaxHeadroomEvent(uint32_t events = 0, bool initial = false);
     void refreshBacklightLuminance(bool force);
     void retireEvent(std::unique_ptr<FlipEvent> event);
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0);
@@ -401,10 +404,13 @@ private:
     int m_edrHeadroomFd = -1;
     int m_edrHeadroomWatch = 0;
     long m_edrHeadroomMilli = 0;
+    int m_edrMaxHeadroomFd = -1;
+    int m_edrMaxHeadroomWatch = 0;
+    long m_edrMaxHeadroomMilli = 0;
     std::string m_backlightBrightnessPath;
     std::string m_backlightMaxPath;
     std::chrono::steady_clock::time_point m_lastBacklightRead {};
-    float m_lastAdvertisedHeadroomRatio = 0.0f;
+    std::optional<core::ColorDescription> m_lastAdvertisedColor;
     std::unique_ptr<DrmCursor> m_cursor;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.

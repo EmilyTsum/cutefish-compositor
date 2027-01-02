@@ -37,6 +37,9 @@ struct HdrOutputCapabilities {
     // Live EDR headroom from kernel sysfs (`fp16_headroom_milli / 1000.0`),
     // 0 when unavailable (falls back to EDID panel peak).
     float liveHeadroom = 0.0f;
+    // Maximum EDR headroom cap from kernel sysfs (`fp16_max_headroom_milli / 1000.0`),
+    // 0 when unavailable (uncapped, falls back to EDID panel peak).
+    float maxHeadroom = 0.0f;
     // Current SDR white luminance in cd/m² derived from internal panel
     // backlight brightness (`panelMax * brightness / max_brightness`),
     // 0 when unavailable (falls back to pqReferenceLuminance).
@@ -51,6 +54,8 @@ bool isHdrCapable(const HdrOutputCapabilities &capabilities, HdrPixelFormat acti
 float panelMinLuminance(const HdrOutputCapabilities &capabilities);
 float panelMaxLuminance(const HdrOutputCapabilities &capabilities);
 bool shouldUpdateAdvertisedHeadroom(float previousRatio, float nextRatio);
+bool shouldUpdateAdvertisedColor(const core::ColorDescription &previous,
+                                 const core::ColorDescription &next);
 
 // Hysteresis is frame based so it is deterministic in both the compositor and
 // unit tests. A single HDR frame enables the mode, while 45 consecutive SDR
