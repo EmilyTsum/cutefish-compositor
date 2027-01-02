@@ -142,6 +142,9 @@ void shade() {
         color *= 1.0 - occluded * uAmbient.x;
     }
 
+    // Keep energy above reference white out of the SDR lighting operations.
+    vec3 hdrExcess = max(color - vec3(1.0), vec3(0.0));
+    color = min(color, vec3(1.0));
     if (uSpecular.x > 0.0 || uSpecular.z > 0.0) {
         vec3 normal = normalAt(insideLens(p, halfSize, r), halfSize, r, band);
         vec3 reflected = reflect(-uLight, normal);
@@ -207,5 +210,6 @@ void shade() {
     // The clip's coverage masks the result, so the lens does not antialias its
     // own curved silhouette.
     float mask = uHasShape > 0.5 ? texture2D(uShape, vTexCoord).a : 1.0;
+    color += hdrExcess;
     gl_FragColor = vec4(max(color, vec3(0.0)), 1.0) * (mask * uOpacity);
 }

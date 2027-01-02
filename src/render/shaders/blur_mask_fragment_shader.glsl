@@ -13,6 +13,8 @@ uniform float uHasShape;
 // for none).
 uniform vec4 uFillTint;
 uniform float uFillMode;
+uniform float uLinearOutput;
+#include "color_management.glsl"
 uniform vec4 uFillColor;
 // Contour-hugging soft blurred aura around each BackdropItem (quad-local device pixels).
 uniform int uAuraCount;
@@ -130,7 +132,17 @@ void shade() {
     if (uFillMode > 0.5) {
         color = uFillTint + color * (1.0 - uFillTint.a);
         vec3 backdrop = color.a > 0.0 ? color.rgb / color.a : vec3(0.0);
-        vec3 mixed = (1.0 - color.a) * uFillColor.rgb + color.a * blend(backdrop, uFillColor.rgb, uFillMode);
+        vec3 mixed;
+        if (uLinearOutput > 0.5) {
+            vec3 hdrExcess = max(backdrop - vec3(1.0), vec3(0.0));
+            vec3 sdrBackdrop = linearToSrgb(clamp(backdrop, 0.0, 1.0));
+            vec3 blended = blend(sdrBackdrop, uFillColor.rgb, uFillMode);
+            blended = srgbToLinear(clamp(blended, 0.0, 1.0)) + hdrExcess;
+            vec3 fillLinear = srgbToLinear(clamp(uFillColor.rgb, 0.0, 1.0));
+            mixed = (1.0 - color.a) * fillLinear + color.a * blended;
+        } else {
+            mixed = (1.0 - color.a) * uFillColor.rgb + color.a * blend(backdrop, uFillColor.rgb, uFillMode);
+        }
         color = vec4(uFillColor.a * mixed + (1.0 - uFillColor.a) * color.rgb,
                      uFillColor.a + color.a * (1.0 - uFillColor.a));
     } else if (uFillTint.a > 0.0) {
