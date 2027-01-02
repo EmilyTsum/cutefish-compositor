@@ -22,6 +22,7 @@
 #include "base/weak_ptr.h"
 #include "compositor/output.h"
 #include "core/main_loop.h"
+#include "core/scoped_fd.h"
 #include "backend/drm/drm_plane.h"
 #include "backend/drm/drm_properties.h"
 #include "backend/drm/presentation_tracker.h"
@@ -352,10 +353,18 @@ private:
     void initHdrCapabilities();
     void initEdrSysfsMonitoring();
     void stopEdrSysfsMonitoring();
-    void stopEdrHeadroomMonitoring();
-    void stopEdrMaxHeadroomMonitoring();
-    void onEdrHeadroomEvent(uint32_t events = 0, bool initial = false);
-    void onEdrMaxHeadroomEvent(uint32_t events = 0, bool initial = false);
+    struct SysfsMilliWatcher {
+        using Callback = std::function<void(long milli, bool initial)>;
+        bool start(const std::string &path, Callback callback);
+        void stop();
+        void readValue(uint32_t events, bool initial, const Callback &callback);
+
+        ScopedFd fd;
+        int watch = 0;
+        long lastMilli = 0;
+    };
+    void onEdrHeadroomEvent(long milli, bool initial);
+    void onEdrMaxHeadroomEvent(long milli, bool initial);
     void refreshBacklightLuminance(bool force);
     void retireEvent(std::unique_ptr<FlipEvent> event);
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0);
@@ -404,12 +413,8 @@ private:
     bool m_hdrLastCommitRejected = false;
     core::ColorDescription m_sdrOutputDescription = core::ColorDescription::srgb();
     uint32_t m_hdrMetadataBlob = 0;
-    int m_edrHeadroomFd = -1;
-    int m_edrHeadroomWatch = 0;
-    long m_edrHeadroomMilli = 0;
-    int m_edrMaxHeadroomFd = -1;
-    int m_edrMaxHeadroomWatch = 0;
-    long m_edrMaxHeadroomMilli = 0;
+    SysfsMilliWatcher m_edrHeadroom;
+    SysfsMilliWatcher m_edrMaxHeadroom;
     std::string m_backlightBrightnessPath;
     std::string m_backlightMaxPath;
     std::chrono::steady_clock::time_point m_lastBacklightRead {};
