@@ -97,8 +97,10 @@ vec3 applyInvEotf(vec3 c, int tf, float power) {
 vec3 toneMap(vec3 c) {
     float srcHeadroom = max(uSrcMaxLuminance / max(uSrcReference, 0.001), 1.0);
     float headroom = max(uDstMaxLuminance / max(uDstReference, 0.001), 1.0);
-    bool needsToneMap = (uSrcTf == 2 || uSrcTf == 4 || uSrcTf == 5)
-                        || srcHeadroom > headroom + 1e-4;
+    bool srcIsHdr = (uSrcTf == 4 || uSrcTf == 5)
+                    || (uSrcTf == 2 && srcHeadroom > 1.0 + 1e-4);
+    bool needsToneMap = srcIsHdr || srcHeadroom > headroom + 1e-4
+                        || (uSrcTf == 2 && uDstTf != 2);
     if (!needsToneMap)
         return c;
     float peakChannel = max(max(c.r, c.g), max(c.b, 0.0));
