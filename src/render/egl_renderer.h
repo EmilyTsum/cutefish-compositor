@@ -47,7 +47,8 @@ public:
     // through EGL_NATIVE_VISUAL_ID.
     static std::unique_ptr<EglRenderer> create(gbm_device *device, uint32_t format);
 
-    std::unique_ptr<EglRenderTarget> createTarget(gbm_surface *surface, const base::Size &size);
+    std::unique_ptr<EglRenderTarget> createTarget(gbm_surface *surface, const base::Size &size,
+                                                  uint32_t format = 0);
 
     // Must be called before an output destroys its target.
     void releaseTarget(EglRenderTarget *target);
@@ -151,6 +152,10 @@ public:
 
     const std::string &glesVersion() const { return m_context->glVersion(); }
 
+    bool supportsFp16ColorBuffer() const { return m_context->supportsFp16ColorBuffer(); }
+    bool supports10BitColorBuffer() const { return m_context->supports10BitColorBuffer(); }
+    bool supportsScanoutFormat(uint32_t format) const;
+
 private:
     friend class EglRendererTestAccess;
 
@@ -201,9 +206,20 @@ private:
         GLint alpha = -1;
         GLint swizzle = -1;
         GLint hasAlpha = -1;
+        GLint colorConvert = -1;
+        GLint colorMatrix = -1;
+        GLint srcTf = -1;
+        GLint srcPower = -1;
+        GLint dstTf = -1;
+        GLint dstPower = -1;
+        GLint srcReference = -1;
+        GLint srcMaxLuminance = -1;
+        GLint dstReference = -1;
+        GLint dstMaxLuminance = -1;
         float lastAlpha = -1;
         float lastSwizzle = -1;
         float lastHasAlpha = -1;
+        std::optional<core::ColorConversion> lastColor;
     };
     struct CrossFadeUniforms {
         GLint fromTexture = -1;

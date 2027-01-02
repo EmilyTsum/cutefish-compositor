@@ -26,6 +26,7 @@
 #include "backend/drm/drm_properties.h"
 #include "backend/drm/presentation_tracker.h"
 #include "backend/drm/scanout_controller.h"
+#include "backend/drm/hdr_output.h"
 #include "render/cursor_sink.h"
 #include "render/gpu_timer.h"
 #include "render/output_render_context.h"
@@ -200,6 +201,19 @@ public:
     // every plane but the composited primary.
     void setSecureScanout(bool secure);
 
+    // Called once per output frame with the set of visible HDR surfaces. The
+    // state has a short SDR dwell so an empty transitional frame cannot flash
+    // the panel back to SDR.
+    void setHdrVisible(bool visible);
+    bool hdrActive() const { return m_hdrState.active(); }
+    core::ColorDescription outputColorDescription(const core::ColorDescription &sdr) const
+    {
+        return hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat, m_hdrState.active(),
+                                    sdr);
+    }
+    HdrPixelFormat hdrPixelFormat() const { return m_activeHdrFormat; }
+    uint32_t scanoutFormat() const { return m_scanoutFormat; }
+
     // Frames drawn before a session transition began must not complete it.
     void withdrawSecurePresentation();
 
@@ -273,6 +287,7 @@ public:
     // Monotonic nanoseconds.
     base::Signal<uint64_t, uint64_t> imagePresented;
     base::Signal<uint64_t> frameDiscarded;
+    base::Signal<> hdrActiveChanged;
     // The last thing the destructor does; the output still answers.
     base::Signal<> destroyed;
 
@@ -340,6 +355,7 @@ private:
     std::unique_ptr<render::EglRenderTarget> m_target;
 
     uint32_t m_modeBlobId = 0;
+    uint32_t m_scanoutFormat = 0;
 
     // Scanning out now; released only once KMS has moved on.
     gbm_bo *m_scanoutBuffer = nullptr;
@@ -353,6 +369,13 @@ private:
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
 
     std::unique_ptr<ScanoutController> m_scanout;
+    HdrOutputCapabilities m_hdrCapabilities;
+    HdrPixelFormat m_activeHdrFormat = HdrPixelFormat::Sdr;
+    HdrOutputState m_hdrState;
+    bool m_hdrRejected = false;
+    bool m_hdrLastCommitRejected = false;
+    core::ColorDescription m_sdrOutputDescription = core::ColorDescription::srgb();
+    uint32_t m_hdrMetadataBlob = 0;
     std::unique_ptr<DrmCursor> m_cursor;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.

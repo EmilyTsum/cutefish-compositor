@@ -103,6 +103,8 @@ DrmOutput::~DrmOutput()
     reportStats();
     m_cursor.reset();
     releaseScanoutBuffers();
+    if (m_hdrMetadataBlob && m_device)
+        m_device->destroyPropertyBlob(m_hdrMetadataBlob);
 
     if (m_renderer)
         m_renderer->releaseTarget(m_target.get());
@@ -126,6 +128,15 @@ std::unique_ptr<DrmOutput::CompositedBuffer> DrmOutput::acquireComposited(gbm_su
     auto *bo = gbm_surface_lock_front_buffer(surface);
     if (!bo)
         return nullptr;
+    const uint32_t boFormat = gbm_bo_get_format(bo);
+    const auto formats = primaryPlaneFormats();
+    if ((m_scanoutFormat && boFormat != m_scanoutFormat)
+        || (!formats.empty() && !formats.contains(boFormat))) {
+        CF_WARNING(cfDrm) << "GBM returned an unsupported scanout format for" << publicName()
+                          << boFormat << "expected" << m_scanoutFormat;
+        gbm_surface_release_buffer(surface, bo);
+        return nullptr;
+    }
     DrmFramebuffer *framebuffer = nullptr;
     const base::Size size(gbm_bo_get_width(bo), gbm_bo_get_height(bo));
     auto route = chooseCrossGpuTransfer({!m_backend->usesForeignRenderer(), true, false, false,
@@ -135,7 +146,6 @@ std::unique_ptr<DrmOutput::CompositedBuffer> DrmOutput::acquireComposited(gbm_su
     } else {
         framebuffer = DrmFramebuffer::importForBuffer(m_device, bo);
         if (!framebuffer) {
-            const uint32_t boFormat = gbm_bo_get_format(bo);
             route = chooseCrossGpuTransfer({false, false, false,
                                             boFormat == DRM_FORMAT_XRGB8888
                                                     || boFormat == DRM_FORMAT_ARGB8888,
@@ -327,9 +337,10 @@ bool DrmOutput::isSecureConfiguration(const std::vector<PlaneContent> &planes)
 
 gbm_surface *DrmOutput::createSurface(const base::Size &size) const
 {
+    const uint32_t targetFormat = m_scanoutFormat ? m_scanoutFormat : m_backend->format();
     const auto create = [&](uint32_t flags) {
         return gbm_surface_create(m_backend->gbmDevice(), size.width(), size.height(),
-                                  m_backend->format(), flags);
+                                  targetFormat, flags);
     };
     const uint32_t scanoutFlags = GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING;
     // Linear is the one layout every scanout device imports from another GPU.
@@ -343,10 +354,10 @@ gbm_surface *DrmOutput::createSurface(const base::Size &size) const
     // modifiers and narrower usage flags before giving up.
     if (!surface && !m_linearBuffers) {
         const auto formats = primaryPlaneFormats();
-        if (const auto it = formats.find(m_backend->format());
+        if (const auto it = formats.find(targetFormat);
             it != formats.end() && !it->second.empty()) {
             surface = gbm_surface_create_with_modifiers(
-                    m_backend->gbmDevice(), size.width(), size.height(), m_backend->format(),
+                    m_backend->gbmDevice(), size.width(), size.height(), targetFormat,
                     it->second.data(), static_cast<unsigned int>(it->second.size()));
         }
     }
@@ -361,15 +372,59 @@ bool DrmOutput::init(render::EglRenderer *renderer)
 {
     m_renderer = renderer;
 
-    m_gbmSurface = createSurface(size());
-    if (!m_gbmSurface) {
-        CF_CRITICAL(cfDrm) << "Failed to create a GBM surface for" << m_config.name;
+    const uint32_t fallbackFormat = m_backend ? m_backend->format() : DRM_FORMAT_XRGB8888;
+    const auto primary = std::find_if(m_config.planes.begin(), m_config.planes.end(),
+                                      [this](const DrmPlane &plane) {
+                                          return plane.id == m_config.planeId;
+                                      });
+    if (primary != m_config.planes.end())
+        m_hdrCapabilities.primaryFormats = primary->formats;
+    m_hdrCapabilities.eglFp16 = renderer->supportsScanoutFormat(DRM_FORMAT_ABGR16161616F);
+    m_hdrCapabilities.egl10Bit = renderer->supportsScanoutFormat(DRM_FORMAT_ARGB2101010);
+    m_hdrCapabilities.fp16LinearInPq =
+            m_config.connectorProperties.value("FP16_LINEAR_IN_PQ", 0) != 0;
+    m_hdrCapabilities.pqReferenceLuminance = static_cast<uint32_t>(
+            m_config.connectorProperties.value("PQ_REFERENCE_LUMINANCE", 203));
+    m_hdrCapabilities.hasColorspace = m_config.connectorProperties.id("Colorspace") != 0;
+    m_hdrCapabilities.hasHdrMetadata = m_config.connectorProperties.id("HDR_OUTPUT_METADATA") != 0;
+
+    std::vector<uint32_t> candidates;
+    const HdrPixelFormat negotiated = negotiateHdrPixelFormat(m_hdrCapabilities);
+    if (negotiated == HdrPixelFormat::ExtendedLinearFp16) {
+        candidates.push_back(DRM_FORMAT_ABGR16161616F);
+        if (m_hdrCapabilities.egl10Bit
+            && m_hdrCapabilities.primaryFormats.contains(DRM_FORMAT_ARGB2101010))
+            candidates.push_back(DRM_FORMAT_ARGB2101010);
+    } else if (negotiated == HdrPixelFormat::Pq10Bit) {
+        candidates.push_back(DRM_FORMAT_ARGB2101010);
+    }
+    if (std::find(candidates.begin(), candidates.end(), fallbackFormat) == candidates.end())
+        candidates.push_back(fallbackFormat);
+
+    m_scanoutFormat = 0;
+    m_activeHdrFormat = HdrPixelFormat::Sdr;
+    for (uint32_t format : candidates) {
+        m_scanoutFormat = format;
+        m_gbmSurface = createSurface(size());
+        if (!m_gbmSurface) {
+            CF_WARNING(cfDrm) << "Failed to create GBM surface with format" << format << "for"
+                              << m_config.name;
+            continue;
+        }
+        m_target = m_renderer->createTarget(m_gbmSurface, size(), m_scanoutFormat);
+        if (m_target)
+            break;
+        CF_WARNING(cfDrm) << "Failed to create EGL target with format" << format << "for"
+                          << m_config.name;
+        gbm_surface_destroy(m_gbmSurface);
+        m_gbmSurface = nullptr;
+    }
+    if (!m_gbmSurface || !m_target) {
+        m_scanoutFormat = 0;
+        CF_CRITICAL(cfDrm) << "Failed to create a GBM surface and EGL target for" << m_config.name;
         return false;
     }
-
-    m_target = m_renderer->createTarget(m_gbmSurface, size());
-    if (!m_target)
-        return false;
+    m_activeHdrFormat = activeHdrPixelFormat(m_scanoutFormat, m_hdrCapabilities);
 
     auto acquire = [this] {
         return acquireComposited(m_gbmSurface);
@@ -396,6 +451,35 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     scanoutConfig.modeSize = size();
     m_scanout = std::make_unique<ScanoutController>(m_device, std::move(scanoutConfig));
 
+    const auto primary = std::find_if(m_config.planes.begin(), m_config.planes.end(),
+                                      [this](const DrmPlane &plane) {
+                                          return plane.id == m_config.planeId;
+                                      });
+    if (primary != m_config.planes.end())
+        m_hdrCapabilities.primaryFormats = primary->formats;
+    m_hdrCapabilities.eglFp16 = m_renderer->supportsScanoutFormat(DRM_FORMAT_ABGR16161616F);
+    m_hdrCapabilities.egl10Bit = m_renderer->supportsScanoutFormat(DRM_FORMAT_ARGB2101010);
+    m_hdrCapabilities.fp16LinearInPq =
+            m_config.connectorProperties.value("FP16_LINEAR_IN_PQ", 0) != 0;
+    m_hdrCapabilities.pqReferenceLuminance = static_cast<uint32_t>(
+            m_config.connectorProperties.value("PQ_REFERENCE_LUMINANCE", 203));
+    m_hdrCapabilities.hasColorspace = m_config.connectorProperties.id("Colorspace") != 0;
+    m_hdrCapabilities.hasHdrMetadata = m_config.connectorProperties.id("HDR_OUTPUT_METADATA") != 0;
+    if (m_scanoutFormat)
+        m_activeHdrFormat = activeHdrPixelFormat(m_scanoutFormat, m_hdrCapabilities);
+    else if (!m_backend)
+        m_activeHdrFormat = negotiateHdrPixelFormat(m_hdrCapabilities);
+    else
+        m_activeHdrFormat = HdrPixelFormat::Sdr;
+    if (m_hdrCapabilities.hasHdrMetadata) {
+        HdrStaticMetadata metadata;
+        metadata.maxLuminance = 10000.0f;
+        createHdrMetadataBlob(m_device, metadata, &m_hdrMetadataBlob);
+    }
+    CF_INFO(cfDrm) << "HDR format for" << publicName()
+                   << (m_activeHdrFormat == HdrPixelFormat::ExtendedLinearFp16 ? " AB4H"
+                           : m_activeHdrFormat == HdrPixelFormat::Pq10Bit ? " AR30" : " XR24");
+
     m_scanout->setColorTransform(m_colorTransform);
 
     m_cursor = DrmCursor::create(m_device, m_config.crtcId);
@@ -405,6 +489,43 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
                           m_config.name.c_str(), m_scanout->maxOverlays(),
                           m_cursor ? "available" : "unavailable");
     return true;
+}
+
+void DrmOutput::setHdrVisible(bool visible)
+{
+    if (m_hdrRejected || !m_hdrCapabilities.hasColorspace || !m_hdrCapabilities.hasHdrMetadata
+        || !m_hdrMetadataBlob || m_activeHdrFormat == HdrPixelFormat::Sdr)
+        return;
+    const bool changed = m_hdrState.update(visible);
+    if (!changed && (!visible && m_hdrState.active())) {
+        // The hysteresis clock is frame based. Keep observing an idle scene so
+        // the SDR dwell can expire without relying on client damage.
+        scheduleFrame(Reason::Scene);
+        return;
+    }
+    if (!changed)
+        return;
+    // Every pixel must be re-encoded when the output transfer function changes.
+    // Buffer-age damage from the previous encoding is no longer usable.
+    if (m_target)
+        m_target->invalidate();
+    if (m_renderer) {
+        m_renderer->invalidateFrame();
+        if (!m_hdrState.active()) {
+            auto context = m_renderer->outputContext();
+            context.colorDescription = m_sdrOutputDescription;
+            m_renderer->setOutputContext(std::move(context));
+        }
+    }
+    m_forceFrame = true;
+    if (m_hdrState.active())
+        hideCursor();
+    if (m_scanout) {
+        m_scanout->setHardwareCursor(m_cursor != nullptr && !m_hdrState.active());
+        m_scanout->setHdrOutput(m_hdrState.active(), m_hdrMetadataBlob);
+    }
+    hdrActiveChanged();
+    scheduleFrame(Reason::Scene);
 }
 
 bool DrmOutput::requiresSoftwareBlanking() const
@@ -529,7 +650,8 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                 item->surface = output->createSurface(size);
                 if (!item->surface)
                     return false;
-                item->target = output->m_renderer->createTarget(item->surface, size);
+                item->target = output->m_renderer->createTarget(item->surface, size,
+                                                                output->m_scanoutFormat);
             }
             if (!item->target
                 || !output->fillModesetBuffer(item->target.get(), size,
@@ -986,8 +1108,14 @@ void DrmOutput::wakeup()
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 {
     bool prepared = false;
+    m_hdrLastCommitRejected = false;
     if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared))
         return true;
+    if (m_hdrLastCommitRejected && m_enabled) {
+        m_hdrLastCommitRejected = false;
+        CF_WARNING(cfDrm) << "HDR atomic commit was rejected; recomposing this frame in SDR";
+        return renderAttempt(frame, modeset, false, prepared, true);
+    }
     if (!m_directScanoutEnabled || !m_enabled)
         return false;
 
@@ -1029,6 +1157,19 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_prepareCallback(*m_renderer, frame);
     prepared = true;
 
+    // The display model describes the SDR/wide-gamut base mode. HDR is a
+    // per-frame mode selected only after the scene has reported visible HDR
+    // content, and therefore changes the renderer's output encoding here.
+    if (!m_hdrState.active()) {
+        if (m_prepareCallback)
+            m_sdrOutputDescription = m_renderer->outputContext().colorDescription;
+    } else {
+        auto context = m_renderer->outputContext();
+        context.colorDescription = hdrOutputDescription(m_hdrCapabilities, m_activeHdrFormat,
+                                                        true, m_sdrOutputDescription);
+        m_renderer->setOutputContext(std::move(context));
+    }
+
     // The primary plane's current framebuffer stands in for this frame's: same
     // size, format and modifier.
     PlaneContent composited;
@@ -1040,9 +1181,13 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     // A plane the blend cannot reach would show untinted; the cursor's image
     // carries the tint instead.
     const bool blended = blendsColorTransform();
-    if (m_cursor)
+    if (m_scanout)
+        m_scanout->setHardwareCursor(m_cursor != nullptr && !m_hdrState.active());
+    if (m_cursor) {
+        m_cursor->setOutputColorDescription(m_renderer->outputContext().colorDescription);
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());
-    if (allowPromotion && !blended && !m_secureScanout && !modeset && m_scanout
+    }
+    if (allowPromotion && !m_hdrState.active() && !blended && !m_secureScanout && !modeset && m_scanout
         && m_scanoutPlanner) {
         plan = m_scanoutPlanner(size(), m_scanout->maxOverlays());
         planes = m_scanout->validate(plan, composited, m_modeBlobId);
@@ -1361,6 +1506,30 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
     const bool ok = m_scanout->commit(planes, modeset, token, m_modeBlobId,
                                       modeset ? nullptr : &releaseFence, m_secureScanout);
     if (!ok) {
+        if (m_scanout->consumeHdrRejection()) {
+            // The framebuffer was rendered with HDR encoding, so it cannot be
+            // reused for an SDR retry. Drop HDR state, invalidate damage
+            // history, restore SDR output encoding and cursor ownership, and
+            // let renderFrame recompose in SDR through the normal commit path.
+            m_hdrRejected = true;
+            m_hdrLastCommitRejected = true;
+            const bool wasActive = m_hdrState.forceSdr();
+            m_forceFrame = true;
+            if (m_target)
+                m_target->invalidate();
+            if (m_renderer) {
+                m_renderer->invalidateFrame();
+                auto context = m_renderer->outputContext();
+                context.colorDescription = m_sdrOutputDescription;
+                m_renderer->setOutputContext(std::move(context));
+            }
+            if (m_scanout)
+                m_scanout->setHardwareCursor(m_cursor != nullptr);
+            if (wasActive)
+                hdrActiveChanged();
+            if (frame)
+                scheduleFrame(Reason::Scene);
+        }
         if (frame)
             m_events.erase(frame);
         CF_WARNING(cfDrm).printf("Atomic commit failed (%s): %s", modeset ? "modeset" : "flip",
@@ -1407,6 +1576,10 @@ bool DrmOutput::setCursorImage(const render::CursorImage &image)
 {
     if (m_blanked || !m_enabled)
         return true;
+    if (m_hdrState.active()) {
+        hideCursor();
+        return false;
+    }
     if (!m_cursor)
         return false;
     return m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
@@ -1420,6 +1593,8 @@ void DrmOutput::hideCursor()
 
 void DrmOutput::moveCursor(const base::PointF &position)
 {
+    if (m_hdrState.active())
+        return;
     if (m_cursor)
         m_cursor->move(position.toPoint());
 }

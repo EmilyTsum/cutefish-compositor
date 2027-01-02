@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/geometry.h"
+#include "core/color_description.h"
 #include "compositor/output_scale.h"
 #include "display/panel_notch.h"
 
@@ -154,6 +155,7 @@ struct DisplaySnapshot {
     std::optional<DisplayMode> currentMode;
     std::optional<DisplayMode> nativeMode;
     PanelNotchGeometry notch {};
+    core::ColorDescription colorDescription = core::ColorDescription::srgb();
 
     bool isValid() const;
 };

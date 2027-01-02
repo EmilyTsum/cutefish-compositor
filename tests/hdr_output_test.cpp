@@ -1,0 +1,153 @@
+// Copyright 2027 Reion Wong <reionwong@gmail.com>
+
+#include <gtest/gtest.h>
+
+#include <drm_fourcc.h>
+
+#include "backend/drm/hdr_output.h"
+#include "core/color_description.h"
+
+namespace cutefish {
+
+TEST(HdrColorMath, PqRoundTripAndReferenceScaling)
+{
+    EXPECT_NEAR(core::pqEotf(core::pqInverseEotf(203.0f)), 203.0f, 0.5f);
+    EXPECT_NEAR(core::scaleReferenceWhite(1.0f, 203.0f, 100.0f), 2.03f, 1e-5f);
+
+    auto source = core::ColorDescription::bt2020();
+    source.transferFunction = core::TransferFunction::St2084Pq;
+    source.referenceLuminance = 203.0f;
+    auto target = source;
+    target.referenceLuminance = 100.0f;
+    const auto conversion = core::ColorConversion::between(source, target);
+    const float signal = core::pqInverseEotf(203.0f);
+    EXPECT_NEAR(conversion.apply(signal, signal, signal)[0], core::pqInverseEotf(100.0f), 2e-4f);
+}
+
+TEST(HdrColorMath, ExtendedLinearValuesRemainAboveReferenceWhite)
+{
+    auto linear = core::ColorDescription::srgb();
+    linear.transferFunction = core::TransferFunction::Linear;
+    const auto conversion = core::ColorConversion::between(linear, linear);
+    const auto value = conversion.apply(2.5f, 1.0f, 0.0f);
+    EXPECT_FLOAT_EQ(value[0], 2.5f);
+}
+
+TEST(HdrColorMath, HlgRoundTripAndDisplayOotf)
+{
+    EXPECT_NEAR(core::hlgEotf(core::hlgInverseEotf(203.0f)), 203.0f, 1.0f);
+    // BT.2100 HLG display OOTF (gamma = 1.2 at 1000 cd/m²) maps neutral 0.75
+    // to ~203.15 cd/m².
+    EXPECT_NEAR(core::hlgEotf(0.75f), 203.15f, 0.2f);
+
+    // Luminance-dependent OOTF on a saturated color differs from channel-wise
+    // power and round-trips through HLG -> Linear -> HLG.
+    auto hlg = core::ColorDescription::bt2020();
+    hlg.transferFunction = core::TransferFunction::Hlg;
+    hlg.referenceLuminance = 203.0f;
+    hlg.maxLuminance = 1000.0f;
+    auto linear = core::ColorDescription::bt2020();
+    linear.transferFunction = core::TransferFunction::Linear;
+    linear.referenceLuminance = 203.0f;
+    linear.maxLuminance = 1000.0f;
+
+    const auto toLinear = core::ColorConversion::between(hlg, linear);
+    const auto toHlg = core::ColorConversion::between(linear, hlg);
+    const auto neutralLinear = toLinear.apply(0.75f, 0.75f, 0.75f);
+    EXPECT_NEAR(neutralLinear[0] * 203.0f, 203.15f, 0.2f);
+
+    const auto redLinear = toLinear.apply(0.75f, 0.0f, 0.0f);
+    // Because Y_s = 0.2627 * R_s < R_s, luminance-dependent OOTF produces
+    // lower red luminance than neutral grey at the same 0.75 signal.
+    EXPECT_LT(redLinear[0], neutralLinear[0]);
+    const auto roundTrip = toHlg.apply(redLinear[0], redLinear[1], redLinear[2]);
+    EXPECT_NEAR(roundTrip[0], 0.75f, 1e-3f);
+    EXPECT_NEAR(roundTrip[1], 0.0f, 1e-4f);
+    EXPECT_NEAR(roundTrip[2], 0.0f, 1e-4f);
+}
+
+TEST(HdrColorMath, ToneMapIsMonotonicAndPreservesSdr)
+{
+    EXPECT_FLOAT_EQ(core::toneMapToPeak(1.0f, 100.0f, 500.0f), 1.0f);
+    EXPECT_LE(core::toneMapToPeak(4.0f, 100.0f, 500.0f), 4.0f);
+    EXPECT_LT(core::toneMapToPeak(4.0f, 100.0f, 500.0f),
+              core::toneMapToPeak(8.0f, 100.0f, 500.0f));
+
+    // SDR highlight shoulder (outputPeak == referenceWhite) maps 1.0, 2.0, 4.0
+    // strictly monotonically below the SDR ceiling without collapsing to white.
+    const float m1 = core::toneMapToPeak(1.0f, 80.0f, 80.0f);
+    const float m2 = core::toneMapToPeak(2.0f, 80.0f, 80.0f);
+    const float m4 = core::toneMapToPeak(4.0f, 80.0f, 80.0f);
+    EXPECT_GT(m1, 0.8f);
+    EXPECT_LT(m1, m2);
+    EXPECT_LT(m2, m4);
+    EXPECT_LT(m4, 1.0f);
+
+    // Chromaticity-preserving highlight shoulder for HDR -> SDR capture.
+    auto hdrLinear = core::ColorDescription::srgb();
+    hdrLinear.transferFunction = core::TransferFunction::Linear;
+    hdrLinear.referenceLuminance = 80.0f;
+    hdrLinear.maxLuminance = 400.0f;
+    const auto sdr = core::ColorDescription::srgb();
+    const auto toSdr = core::ColorConversion::between(hdrLinear, sdr);
+    const auto c1 = toSdr.apply(1.0f, 0.5f, 0.25f);
+    const auto c2 = toSdr.apply(2.0f, 1.0f, 0.5f);
+    const auto c4 = toSdr.apply(4.0f, 2.0f, 1.0f);
+    EXPECT_LT(c1[0], c2[0]);
+    EXPECT_LT(c2[0], c4[0]);
+    EXPECT_LT(c4[0], 1.0f);
+    // Highlight shoulder keeps non-neutral colors from collapsing to white.
+    EXPECT_GT(c4[0], c4[1]);
+    EXPECT_GT(c4[1], c4[2]);
+}
+
+TEST(HdrOutput, PrefersFp16ThenTenBitThenSdr)
+{
+    backend::HdrOutputCapabilities caps;
+    caps.primaryFormats = {{DRM_FORMAT_XRGB8888, {}}, {DRM_FORMAT_ARGB2101010, {}},
+                           {DRM_FORMAT_ABGR16161616F, {}}};
+    caps.eglFp16 = true;
+    caps.egl10Bit = true;
+    caps.fp16LinearInPq = true;
+    EXPECT_EQ(backend::negotiateHdrPixelFormat(caps), backend::HdrPixelFormat::ExtendedLinearFp16);
+    EXPECT_EQ(backend::activeHdrPixelFormat(DRM_FORMAT_ABGR16161616F, caps),
+              backend::HdrPixelFormat::ExtendedLinearFp16);
+
+    caps.eglFp16 = false;
+    EXPECT_EQ(backend::negotiateHdrPixelFormat(caps), backend::HdrPixelFormat::Pq10Bit);
+    EXPECT_EQ(backend::activeHdrPixelFormat(DRM_FORMAT_ARGB2101010, caps),
+              backend::HdrPixelFormat::Pq10Bit);
+    // Active format derived from XR24 never activates HDR even if caps allow it.
+    EXPECT_EQ(backend::activeHdrPixelFormat(DRM_FORMAT_XRGB8888, caps),
+              backend::HdrPixelFormat::Sdr);
+
+    caps.primaryFormats.erase(DRM_FORMAT_ARGB2101010);
+    EXPECT_EQ(backend::negotiateHdrPixelFormat(caps), backend::HdrPixelFormat::Sdr);
+}
+
+TEST(HdrOutput, HysteresisAvoidsTransientSdrGap)
+{
+    backend::HdrOutputState state(3);
+    EXPECT_TRUE(state.update(true));
+    EXPECT_TRUE(state.active());
+    EXPECT_FALSE(state.update(false));
+    EXPECT_FALSE(state.update(false));
+    EXPECT_TRUE(state.update(false));
+    EXPECT_FALSE(state.active());
+}
+
+TEST(HdrOutput, EmitsConnectorPropertiesOnlyWhenAvailable)
+{
+    backend::DrmPropertyMap properties;
+    properties.insert("Colorspace", 41, 0);
+    properties.insert("HDR_OUTPUT_METADATA", 42, 0);
+    backend::AtomicRequest request;
+    backend::addHdrConnectorProperties(request, 7, properties, true, 99);
+    ASSERT_EQ(request.properties.size(), 2u);
+    EXPECT_EQ(request.properties[0].objectId, 7u);
+    EXPECT_EQ(request.properties[0].propertyId, 41u);
+    EXPECT_EQ(request.properties[0].value, 9u);
+    EXPECT_EQ(request.properties[1].value, 99u);
+}
+
+} // namespace cutefish

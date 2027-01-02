@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include "base/geometry.h"
+#include "core/color_description.h"
 
 
 namespace cutefish::render {
@@ -15,6 +16,7 @@ namespace cutefish::render {
 // premultiplied.
 enum class PixelFormat {
     Rgba8888,
+    Rgba16f,
     Rgbx8888,
     Bgra8888,
     Bgrx8888,
@@ -22,7 +24,8 @@ enum class PixelFormat {
 
 inline bool pixelFormatHasAlpha(PixelFormat format)
 {
-    return format == PixelFormat::Rgba8888 || format == PixelFormat::Bgra8888;
+    return format == PixelFormat::Rgba8888 || format == PixelFormat::Rgba16f
+            || format == PixelFormat::Bgra8888;
 }
 
 // DMA-BUF imports never do: EGL knows the DRM fourcc.
@@ -43,6 +46,7 @@ public:
     bool contentOpaque = false;
     // A string literal, for the debug service's memory report.
     const char *label = nullptr;
+    core::ColorDescription colorDescription = core::ColorDescription::srgb();
 };
 
 inline std::unique_ptr<Texture> labelled(std::unique_ptr<Texture> texture, const char *label)

@@ -41,7 +41,7 @@ pkg_check_modules(GlesV2 REQUIRED IMPORTED_TARGET glesv2)
 pkg_check_modules(Xkbcommon REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(Libinput REQUIRED IMPORTED_TARGET libinput)
 pkg_check_modules(Libudev REQUIRED IMPORTED_TARGET libudev)
-pkg_check_modules(WaylandProtocols REQUIRED wayland-protocols>=1.39)
+pkg_check_modules(WaylandProtocols REQUIRED wayland-protocols>=1.41)
 pkg_get_variable(WAYLAND_PROTOCOLS_DATADIR wayland-protocols pkgdatadir)
 pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
 
@@ -79,6 +79,8 @@ cutefish_wayland_protocol(keyboard-shortcuts-inhibit-unstable-v1
 
 cutefish_wayland_protocol(presentation-time
     ${WAYLAND_PROTOCOLS_DATADIR}/stable/presentation-time/presentation-time.xml)
+cutefish_wayland_protocol(color-management-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/color-management/color-management-v1.xml)
 cutefish_wayland_protocol(fractional-scale-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/fractional-scale/fractional-scale-v1.xml)
 cutefish_wayland_protocol(xdg-output-unstable-v1
@@ -176,6 +178,7 @@ add_library(cutefish-protocols STATIC
     ${primary-selection-unstable-v1_SOURCES}
     ${presentation-time_SOURCES}
     ${viewporter_SOURCES}
+    ${color-management-v1_SOURCES}
     ${fractional-scale-v1_SOURCES}
     ${xdg-output-unstable-v1_SOURCES}
     ${ext-data-control-v1_SOURCES} ${wlr-data-control-unstable-v1_SOURCES}
@@ -195,6 +198,8 @@ target_link_libraries(cutefish-protocols PUBLIC PkgConfig::WaylandServer)
 set_target_properties(cutefish-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(cutefish-core STATIC
+    src/core/color_description.cpp
+    src/core/color_description.h
     src/core/logging.cpp
     src/core/logging.h
     src/core/look.cpp
@@ -351,6 +356,8 @@ add_library(cutefish-compositor-core STATIC
     src/wayland/protocols/wp_presentation.cpp
     src/compositor/output.h
     src/compositor/output_scale.h
+    src/wayland/protocols/wp_color_management.cpp
+    src/wayland/protocols/wp_color_management.h
     src/wayland/protocols/wp_fractional_scale.cpp
     src/wayland/protocols/wp_fractional_scale.h
     src/wayland/protocols/wl_subcompositor.cpp
@@ -837,6 +844,8 @@ add_library(cutefish-backend STATIC
     src/backend/drm/plane_assignment.h
     src/backend/drm/drm_cursor.cpp
     src/backend/drm/drm_cursor.h
+    src/backend/drm/hdr_output.cpp
+    src/backend/drm/hdr_output.h
     src/backend/drm/scanout_controller.cpp
     src/backend/drm/scanout_controller.h
     src/backend/drm/drm_framebuffer.cpp
