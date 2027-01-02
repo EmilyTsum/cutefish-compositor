@@ -22,9 +22,11 @@
 #include "input/input_manager.h"
 #include "render/egl_renderer.h"
 #include "render/renderer.h"
+#include "scene/overview_node.h"
 #include "scene/scene.h"
 #include "scene/surface_node.h"
 #include "scene/screen_transition_node.h"
+#include "scene/window_animation.h"
 #include "wayland/protocols/wl_output.h"
 #include "wayland/server_util.h"
 #include "wm/window.h"
@@ -52,20 +54,85 @@ cutefish::render::OutputRenderContext renderContext(const cutefish::compositor::
             model.colorDescription};
 }
 
+bool isHdrSurface(const scene::SurfaceNode *surface)
+{
+    if (!surface || surface->alpha() <= 0.0f)
+        return false;
+    const auto &description = surface->colorDescription();
+    const bool transferHdr = description.transferFunction == core::TransferFunction::St2084Pq
+            || description.transferFunction == core::TransferFunction::Hlg;
+    const bool extended = description.transferFunction == core::TransferFunction::Linear
+            && description.maxLuminance > description.referenceLuminance;
+    return transferHdr || extended;
+}
+
+bool subtreeHasHdrSurface(const scene::Node *node, bool allowHidden)
+{
+    if (!node)
+        return false;
+    if (const auto *surface = dynamic_cast<const scene::SurfaceNode *>(node)) {
+        if (!allowHidden && !surface->isVisible())
+            return false;
+        if (allowHidden && !surface->isVisible() && !surface->isHiddenWithWindow())
+            return false;
+        if (isHdrSurface(surface))
+            return true;
+    } else if (!allowHidden && !node->isVisible()) {
+        return false;
+    }
+    for (const scene::Node *child : node->children()) {
+        if (subtreeHasHdrSurface(child, allowHidden))
+            return true;
+    }
+    return false;
+}
+
 bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport)
+{
+    return DisplayRuntime::visibleHdrContent(node, viewport);
+}
+
+// How long the outgoing frame may wait for the shell to redraw.
+constexpr std::chrono::milliseconds kScreenTransitionTimeout(1000);
+
+// How long the startup cover waits for the desktop's wallpaper.
+constexpr std::chrono::milliseconds kStartupCoverTimeout(5000);
+
+} // namespace
+
+bool DisplayRuntime::visibleHdrContent(const scene::Node *node, const base::Rect &viewport)
 {
     if (!node || !node->isEffectivelyVisible())
         return false;
     if (const auto *surface = dynamic_cast<const scene::SurfaceNode *>(node)) {
-        if (surface->alpha() <= 0.0f)
-            return false;
-        const auto &description = surface->colorDescription();
-        const bool transferHdr = description.transferFunction == core::TransferFunction::St2084Pq
-                || description.transferFunction == core::TransferFunction::Hlg;
-        const bool extended = description.transferFunction == core::TransferFunction::Linear
-                && description.maxLuminance > description.referenceLuminance;
-        if ((transferHdr || extended) && node->absoluteGeometry().intersects(viewport))
+        if (isHdrSurface(surface) && node->absoluteGeometry().intersects(viewport))
             return true;
+    }
+    if (const auto *overview = dynamic_cast<const scene::OverviewNode *>(node);
+        overview && overview->isActive()) {
+        for (const auto &item : overview->items()) {
+            if (!item.to.toEnclosingRect().intersects(viewport))
+                continue;
+            for (const scene::WindowAnimation *window : item.windows) {
+                if (subtreeHasHdrSurface(window, true))
+                    return true;
+            }
+        }
+    }
+    if (const auto *deskBar = dynamic_cast<const scene::OverviewDeskBarNode *>(node);
+        deskBar && deskBar->isActive()) {
+        const auto &bars = deskBar->bars();
+        const bool coversViewport = std::any_of(bars.begin(), bars.end(), [&](const auto &bar) {
+            return bar.output.intersects(viewport);
+        });
+        if (coversViewport) {
+            for (const auto &desk : deskBar->desks()) {
+                for (const scene::WindowAnimation *window : desk.windows) {
+                    if (subtreeHasHdrSurface(window, true))
+                        return true;
+                }
+            }
+        }
     }
     bool covered = false;
     // Scene children are painted in order. Walk from the topmost child and
@@ -81,14 +148,6 @@ bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport)
     }
     return false;
 }
-
-// How long the outgoing frame may wait for the shell to redraw.
-constexpr std::chrono::milliseconds kScreenTransitionTimeout(1000);
-
-// How long the startup cover waits for the desktop's wallpaper.
-constexpr std::chrono::milliseconds kStartupCoverTimeout(5000);
-
-} // namespace
 
 DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nativeBackend,
                                std::vector<compositor::Output *> models,

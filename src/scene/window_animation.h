@@ -236,7 +236,8 @@ private:
     bool drawsGenie(const Sample &sample) const;
     void drawGenie(render::Renderer &renderer, const Sample &sample) const;
     base::Rect textureCoverage() const;
-    bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale) const;
+    bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale,
+                         const core::ColorDescription *outputColor = nullptr) const;
     // `repaint` receives the part to draw again, or empty for all of it.
     bool textureIsCurrent(render::Renderer &renderer, const base::Rect &coverage,
                           base::Rect *repaint) const;
@@ -267,6 +268,7 @@ private:
     mutable double m_textureScale = 0;
     mutable base::Rect m_textureViewport;
     mutable uint64_t m_textureRootRevision = 0;
+    mutable core::ColorDescription m_textureColorDescription = core::ColorDescription::srgb();
     struct StashedTexture {
         std::unique_ptr<render::Texture> texture;
         bool blurSuppressed = false;
@@ -277,6 +279,7 @@ private:
         double scale = 0;
         base::Rect viewport;
         uint64_t rootRevision = 0;
+        core::ColorDescription colorDescription = core::ColorDescription::srgb();
         base::Rect coverage;
         base::Rect bounds;
     };
@@ -288,6 +291,7 @@ private:
         double scale = 0;
         base::Rect viewport;
         uint64_t rootRevision = 0;
+        core::ColorDescription colorDescription = core::ColorDescription::srgb();
     };
     mutable std::map<std::string, BelowTexture> m_belowTextures;
     mutable std::unique_ptr<render::Texture> m_landingTexture;

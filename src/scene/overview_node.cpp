@@ -938,8 +938,10 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
     const bool live = bar.desks[desk].active && now - preview.drawnAt >= kPreviewRefreshMs;
     const bool sameSize = std::abs(preview.bounds.width() - bounds.width()) < 1e-6
             && std::abs(preview.bounds.height() - bounds.height()) < 1e-6;
+    const auto &outputColor = renderer.outputContext().colorDescription;
     if (preview.texture && !preview.stale && !live && sameSize
-        && preview.scale == renderer.rasterScale())
+        && preview.scale == renderer.rasterScale()
+        && preview.colorDescription.effectivelyEquals(outputColor))
         return;
     if (m_previewsLeft <= 0) {
         notifyChanged();
@@ -981,6 +983,7 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
     preview.scale = renderer.rasterScale();
     preview.drawnAt = now;
     preview.stale = false;
+    preview.colorDescription = outputColor;
 }
 
 void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &desk,

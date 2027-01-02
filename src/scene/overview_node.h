@@ -14,6 +14,7 @@
 
 #include <string>
 
+#include "core/color_description.h"
 #include "scene/finger_track.h"
 #include "scene/motion.h"
 #include "scene/node.h"
@@ -254,7 +255,10 @@ public:
 
     void setTextPainter(OverviewTextPainter painter) { m_textPainter = std::move(painter); }
     void setBars(std::vector<Bar> bars);
+    const std::vector<Bar> &bars() const { return m_bars; }
     void setContent(std::vector<const Node *> backdrop, std::vector<DeskContent> desks);
+    const std::vector<DeskContent> &desks() const { return m_desks; }
+    bool isActive() const { return m_overview && m_overview->isActive(); }
     void invalidatePreviews();
     void setDarkMode(bool dark);
     void setAccentColor(const render::Color &color);
@@ -278,6 +282,7 @@ private:
         double scale = 0;
         double drawnAt = -1;
         bool stale = true;
+        core::ColorDescription colorDescription = core::ColorDescription::srgb();
     };
 
     struct Placement {

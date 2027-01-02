@@ -100,12 +100,14 @@ base::Rect WindowAnimation::textureCoverage() const
 }
 
 bool WindowAnimation::textureReusable(const base::Rect &coverage, const base::Rect &viewport,
-                                      double scale) const
+                                      double scale,
+                                      const core::ColorDescription *outputColor) const
 {
     if (!m_textureReusable || !m_texture || (animating() && !keepsSnapshotWhileAnimating())
         || coverage.size() != m_coverage.size()
         || scale != m_textureScale || viewport != m_textureViewport
-        || sceneRoot(*this).revision() != m_textureRootRevision || hasPromotedSurface(*this))
+        || sceneRoot(*this).revision() != m_textureRootRevision || hasPromotedSurface(*this)
+        || (outputColor && !m_textureColorDescription.effectivelyEquals(*outputColor)))
         return false;
     // Only whole device pixel moves keep the texture: it is rasterized at the origin's phase.
     const base::PointF moved = base::PointF(coverage.topLeft() - m_coverage.topLeft()) * scale;
@@ -177,8 +179,10 @@ bool WindowAnimation::renderSiblingsBelow(render::Renderer &renderer, size_t beg
     const double scale = renderer.rasterScale();
     BelowTexture &below = m_belowTextures[renderer.outputContext().outputId];
     below.damage.setChildRange(begin, end);
+    const auto &outputColor = renderer.outputContext().colorDescription;
     const bool reusable = below.texture && below.scale == scale && below.viewport == viewport
-            && below.rootRevision == sceneRoot(*this).revision();
+            && below.rootRevision == sceneRoot(*this).revision()
+            && below.colorDescription.effectivelyEquals(outputColor);
     if (reusable && m_type == Type::Open && !m_closing) {
         if (!below.damage.hasDamage(*parent(), viewport, scale)) {
             for (size_t i = begin; i < end; ++i)
@@ -214,6 +218,7 @@ bool WindowAnimation::renderSiblingsBelow(render::Renderer &renderer, size_t beg
         below.scale = scale;
         below.viewport = viewport;
         below.rootRevision = sceneRoot(*this).revision();
+        below.colorDescription = outputColor;
         below.texture->label = "launchpad underlay";
     }
     renderer.drawTexture(below.texture.get(), viewport);
@@ -238,7 +243,8 @@ bool WindowAnimation::textureIsCurrent(render::Renderer &renderer, const base::R
                                          return renderer.repaints(sampled) ? sampled : base::Rect();
                                      });
     const bool valid = !m_directBackdrop
-            && textureReusable(coverage, outputViewport(renderer, *this), renderer.rasterScale());
+            && textureReusable(coverage, outputViewport(renderer, *this), renderer.rasterScale(),
+                               &renderer.outputContext().colorDescription);
     *repaint = !valid ? base::Rect()
             : blurSuppressed
             ? damage.boundingRect()
@@ -265,6 +271,7 @@ void WindowAnimation::swapStashedTexture(bool blurSuppressed) const
     std::swap(m_textureScale, stash.scale);
     std::swap(m_textureViewport, stash.viewport);
     std::swap(m_textureRootRevision, stash.rootRevision);
+    std::swap(m_textureColorDescription, stash.colorDescription);
     std::swap(m_coverage, stash.coverage);
     std::swap(m_textureBounds, stash.bounds);
     if (!stash.texture)
@@ -506,7 +513,8 @@ void WindowAnimation::render(render::Renderer &renderer) const
         }
         const bool liveBlur = !renderer.capturing && !renderer.suppressBackgroundBlur
                 && !blurSuppressed && settled() && !contentChanged
-                && textureReusable(coverage, outputViewport(renderer, *this), renderer.rasterScale())
+                && textureReusable(coverage, outputViewport(renderer, *this), renderer.rasterScale(),
+                                   &renderer.outputContext().colorDescription)
                 && (m_textureBlurSuppressed == blurSuppressed || !hasBackgroundBlurs())
                 && readsBackgroundBlurs();
         base::Rect repaint;
@@ -570,6 +578,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
             m_textureScale = renderer.rasterScale();
             m_textureViewport = output;
             m_textureRootRevision = sceneRoot(*this).revision();
+            m_textureColorDescription = renderer.outputContext().colorDescription;
         }
         m_coverage = coverage;
         m_textureBounds = absoluteGeometry();
