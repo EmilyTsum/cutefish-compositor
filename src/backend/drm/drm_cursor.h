@@ -43,6 +43,7 @@ public:
     bool setImage(const uint8_t* pixels, const base::Size& size, int stride,
                   const base::Point& hotspot);
 
+    void setLinearTint(bool linear);
     void setTint(const render::ColorTransform& tint);
 
     void setOutputColorDescription(const core::ColorDescription& colorDescription);
@@ -77,6 +78,7 @@ private:
     std::string m_image;
     base::Size m_imageSize;
     int m_imageStride = 0;
+    bool m_linearTint = false;
     render::ColorTransform m_tint;
     core::ColorDescription m_outputColor = core::ColorDescription::srgb();
     base::Point m_hotspot;

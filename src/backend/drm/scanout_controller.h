@@ -61,6 +61,7 @@ public:
         DrmPropertyMap connectorProperties;
         std::vector<DrmPlane> planes;
         base::Size modeSize;
+        uint64_t sdrMaxBpc = 8;
     };
 
     ScanoutController(DrmDeviceApi *device, Config config);

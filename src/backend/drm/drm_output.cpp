@@ -461,6 +461,9 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     scanoutConfig.connectorProperties = m_config.connectorProperties;
     scanoutConfig.planes = m_config.planes;
     scanoutConfig.modeSize = size();
+    if (m_scanoutFormat == DRM_FORMAT_ABGR16161616F || m_scanoutFormat == DRM_FORMAT_ARGB2101010
+        || m_scanoutFormat == DRM_FORMAT_XRGB2101010)
+        scanoutConfig.sdrMaxBpc = 10;
     m_scanout = std::make_unique<ScanoutController>(m_device, std::move(scanoutConfig));
 
     initHdrCapabilities();
@@ -1421,7 +1424,9 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     if (m_cursor) {
         // The ARGB8888 cursor plane retains its sRGB encoding on FP16 scanout.
         auto cursorColor = m_renderer->outputContext().colorDescription;
-        if (cursorColor.transferFunction == core::TransferFunction::Linear)
+        const bool linear = cursorColor.transferFunction == core::TransferFunction::Linear;
+        m_cursor->setLinearTint(linear);
+        if (linear)
             cursorColor.transferFunction = core::TransferFunction::Srgb;
         m_cursor->setOutputColorDescription(cursorColor);
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());

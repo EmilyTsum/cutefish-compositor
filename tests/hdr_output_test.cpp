@@ -173,6 +173,20 @@ TEST(HdrOutput, EmitsConnectorPropertiesOnlyWhenAvailable)
     EXPECT_EQ(request.properties[1].value, 99u);
 }
 
+TEST(HdrOutput, SdrConnectorDepthFollowsScanout)
+{
+    backend::DrmPropertyMap properties;
+    properties.insert("max bpc", 43, 0);
+    backend::AtomicRequest request;
+    backend::addHdrConnectorProperties(request, 7, properties, false, 0);
+    backend::addHdrConnectorProperties(request, 7, properties, false, 0, 10);
+    backend::addHdrConnectorProperties(request, 7, properties, true, 99);
+    ASSERT_EQ(request.properties.size(), 3u);
+    EXPECT_EQ(request.properties[0].value, 8u);
+    EXPECT_EQ(request.properties[1].value, 10u);
+    EXPECT_EQ(request.properties[2].value, 10u);
+}
+
 TEST(HdrOutput, AdvertisesHdrHeadroomWhileKmsRemainsSdrIdle)
 {
     backend::HdrOutputCapabilities caps;
