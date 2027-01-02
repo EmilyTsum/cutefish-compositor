@@ -238,6 +238,18 @@ TEST_F(DrmCursorTest, ATintScalesTheColoursThePlaneShows)
     EXPECT_EQ(shown(), std::vector<uint8_t>({200, 100, 40, 255}));
 }
 
+TEST_F(DrmCursorTest, LinearTintPreservesPremultipliedAlpha)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const uint8_t pixel[] = {128, 128, 128, 128};
+    ASSERT_TRUE(cursor->setImage(pixel, base::Size(1, 1), 4, base::Point()));
+    cursor->setTint({1.0f, 0.5f, 0.25f});
+    cursor->setLinearTint(true);
+    const auto *data = static_cast<const uint8_t *>(m_device->dumbMappings[m_device->cursorHandle]);
+    EXPECT_EQ(std::vector<uint8_t>(data, data + 4), std::vector<uint8_t>({69, 94, 128, 128}));
+}
+
 TEST_F(DrmCursorTest, AnImageLargerThanThePlaneIsRefused)
 {
     auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);

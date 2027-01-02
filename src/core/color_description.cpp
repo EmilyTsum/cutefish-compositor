@@ -9,6 +9,18 @@
 
 namespace cutefish::core {
 
+float srgbToLinear(float c)
+{
+    c = std::max(c, 0.0f);
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float linearToSrgb(float c)
+{
+    c = std::clamp(c, 0.0f, 1.0f);
+    return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+
 namespace {
 
 struct Vec3 {
@@ -133,18 +145,6 @@ Mat3d bradfordAdaptation(const CieXy &srcWhite, const CieXy &dstWhite)
             {0.0, 0.0, dstCone.z / srcCone.z},
     }};
     return mul(kBradfordInv, mul(scale, kBradford));
-}
-
-float srgbToLinear(float c)
-{
-    c = std::max(c, 0.0f);
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-float linearToSrgb(float c)
-{
-    c = std::clamp(c, 0.0f, 1.0f);
-    return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
 }
 
 float sanitizePower(float power)

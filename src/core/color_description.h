@@ -136,6 +136,9 @@ struct ColorConversion {
     std::array<float, 3> apply(float r, float g, float b) const;
 };
 
+float srgbToLinear(float c);
+float linearToSrgb(float c);
+
 // SMPTE ST 2084 and ARIB STD-B67 transfer helpers. PQ returns absolute
 // luminance in cd/m². HLG is normalized to a 1000 cd/m² display.
 float pqEotf(float signal);

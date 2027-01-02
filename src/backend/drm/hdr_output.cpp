@@ -190,14 +190,14 @@ bool createHdrMetadataBlob(DrmDeviceApi *device, const HdrStaticMetadata &metada
 
 void addHdrConnectorProperties(AtomicRequest &request, uint32_t connectorId,
                                const DrmPropertyMap &properties, bool active,
-                               uint32_t metadataBlob)
+                               uint32_t metadataBlob, uint64_t sdrMaxBpc)
 {
     if (properties.id("Colorspace"))
         request.add(connectorId, properties.id("Colorspace"), active ? kBt2020Rgb : 0);
     if (properties.id("HDR_OUTPUT_METADATA"))
         request.add(connectorId, properties.id("HDR_OUTPUT_METADATA"), active ? metadataBlob : 0);
     if (properties.id("max bpc"))
-        request.add(connectorId, properties.id("max bpc"), active ? 10 : 8);
+        request.add(connectorId, properties.id("max bpc"), active ? 10 : sdrMaxBpc);
 }
 
 core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabilities,

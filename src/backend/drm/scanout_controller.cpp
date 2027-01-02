@@ -337,7 +337,8 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
     }
     if (modeset || m_hdrPending)
         addHdrConnectorProperties(request, m_config.connectorId, m_config.connectorProperties,
-                                  !off && m_hdrActive, !off ? m_hdrMetadataBlob : 0);
+                                  !off && m_hdrActive, !off ? m_hdrMetadataBlob : 0,
+                                  m_config.sdrMaxBpc);
     if (modeset && !off)
         request.add(m_config.crtcId, m_config.crtcProperties.id("DEGAMMA_LUT"), 0);
 

@@ -110,7 +110,7 @@ bool createHdrMetadataBlob(DrmDeviceApi *device, const HdrStaticMetadata &metada
 // reference property is read from the connector and is never written.
 void addHdrConnectorProperties(AtomicRequest &request, uint32_t connectorId,
                                const DrmPropertyMap &properties, bool active,
-                               uint32_t metadataBlob);
+                               uint32_t metadataBlob, uint64_t sdrMaxBpc = 8);
 
 core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabilities,
                                             bool active,

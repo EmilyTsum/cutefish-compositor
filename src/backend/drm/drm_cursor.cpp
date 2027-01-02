@@ -93,6 +93,19 @@ bool DrmCursor::setImage(const uint8_t* pixels, const base::Size& size, int stri
     return upload();
 }
 
+void DrmCursor::setLinearTint(bool linear)
+{
+    if (m_linearTint == linear)
+        return;
+    m_linearTint = linear;
+    if (!m_visible || m_image.empty() || m_tint.isIdentity())
+        return;
+    if (holdsForFlip())
+        m_uploadDeferred = true;
+    else
+        upload();
+}
+
 void DrmCursor::setTint(const render::ColorTransform& tint)
 {
     if (tint == m_tint)
@@ -158,7 +171,20 @@ bool DrmCursor::upload()
                 row[x + 1] = uint8_t(std::min(255.0f, dst[1] * a + 0.5f));
                 row[x] = uint8_t(std::min(255.0f, dst[2] * a + 0.5f));
             }
-            if (!m_tint.isIdentity()) {
+            if (m_tint.isIdentity())
+                continue;
+            if (m_linearTint) {
+                const float alpha = row[x + 3];
+                if (alpha == 0)
+                    continue;
+                const auto tinted = [alpha](uint8_t value, float gain) {
+                    const float linear = core::srgbToLinear(value / alpha) * gain;
+                    return uint8_t(core::linearToSrgb(linear) * alpha + 0.5f);
+                };
+                row[x] = tinted(row[x], m_tint.blue);
+                row[x + 1] = tinted(row[x + 1], m_tint.green);
+                row[x + 2] = tinted(row[x + 2], m_tint.red);
+            } else {
                 row[x] = scaled(row[x], m_tint.blue);
                 row[x + 1] = scaled(row[x + 1], m_tint.green);
                 row[x + 2] = scaled(row[x + 2], m_tint.red);
