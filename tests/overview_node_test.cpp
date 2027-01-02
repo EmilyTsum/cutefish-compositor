@@ -737,7 +737,7 @@ TEST(OverviewNode, DeskBarPreviewRegeneratesWhenOutputColorDescriptionChanges)
     auto *deskBar = static_cast<DeskBar *>(
             f.container->addChild(std::make_unique<DeskBar>(f.node)));
     f.node->jumpTo(1);
-    deskBar->setBars({bar({barDesk(1, 340, false)}, 560)});
+    deskBar->setBars({bar({barDesk(1, 340)}, 560)});
 
     const auto paintWithColor = [&](const core::ColorDescription &color) {
         renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}, color});
