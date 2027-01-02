@@ -13,15 +13,15 @@
 #include <utility>
 
 #include "render/gl_program.h"
+#include "render_shaders.h"
+#include <algorithm>
 #include <cassert>
 #include "base/geometry.h"
 
 namespace cutefish::render {
 namespace {
 
-// Every draw sets its own program, textures, blend and attributes, so only the
-// framebuffer, viewport and scissor are saved; pixel transfer buffer bindings
-// are dropped.
+// Save and restore framebuffer, pixel transfer buffer, viewport and scissor state.
 class ScopedGlState
 {
 public:
@@ -31,6 +31,8 @@ public:
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
         if (es3) {
             glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         }
@@ -43,8 +45,11 @@ public:
     ~ScopedGlState()
     {
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-        if (es3)
+        if (es3) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
+        }
         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         scissored ? glEnable(GL_SCISSOR_TEST) : glDisable(GL_SCISSOR_TEST);
@@ -55,7 +60,8 @@ public:
 
 private:
     bool es3;
-    GLint framebuffer = 0, readFramebuffer = 0, viewport[4] = {}, scissor[4] = {};
+    GLint framebuffer = 0, readFramebuffer = 0, packBuffer = 0, unpackBuffer = 0;
+    GLint viewport[4] = {}, scissor[4] = {};
     bool scissored = false;
 };
 
@@ -507,6 +513,16 @@ void GlRenderPass::releaseResources()
     if (!m_framebuffers.empty())
         glDeleteFramebuffers(GLsizei(m_framebuffers.size()), m_framebuffers.data());
     m_framebuffers.clear();
+    if (m_mipmapFramebuffer) {
+        glDeleteFramebuffers(1, &m_mipmapFramebuffer);
+        m_mipmapFramebuffer = 0;
+    }
+    m_mipmapProgram.reset();
+    m_mipmapProgramFailed = false;
+    m_mipmapSourceUniform = -1;
+    m_mipmapSrcSizeUniform = -1;
+    m_mipmapDstSizeUniform = -1;
+    m_mipmapHasAlphaUniform = -1;
 }
 
 int GlRenderPass::maxTextureSize()
@@ -519,6 +535,146 @@ int GlRenderPass::maxTextureSize()
     return m_maxTextureSize;
 }
 
+bool GlRenderPass::generateLinearMipmaps(GlTexture *target)
+{
+    if (!m_context->glVersion().starts_with("OpenGL ES 3"))
+        return false;
+    if (!m_mipmapProgram && !m_mipmapProgramFailed) {
+        const std::string fragment =
+                fragmentPrecisionDefines() + shaders::mipmap_downsample_fragment_shader;
+        m_mipmapProgram = GlProgram::create(shaders::color_vertex_shader, fragment.c_str());
+        if (!m_mipmapProgram) {
+            m_mipmapProgramFailed = true;
+            return false;
+        }
+        m_mipmapSourceUniform = m_mipmapProgram.uniform("uSource");
+        m_mipmapSrcSizeUniform = m_mipmapProgram.uniform("uSrcSize");
+        m_mipmapDstSizeUniform = m_mipmapProgram.uniform("uDstSize");
+        m_mipmapHasAlphaUniform = m_mipmapProgram.uniform("uHasAlpha");
+    }
+    if (!m_mipmapProgram)
+        return false;
+
+    const int baseW = target->size().width();
+    const int baseH = target->size().height();
+    if (baseW <= 0 || baseH <= 0)
+        return false;
+    if (baseW <= 1 && baseH <= 1) {
+        GLint previousTex = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTex);
+        glBindTexture(GL_TEXTURE_2D, target->name());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, previousTex);
+        return glGetError() == GL_NO_ERROR;
+    }
+
+    if (!m_mipmapFramebuffer)
+        glGenFramebuffers(1, &m_mipmapFramebuffer);
+
+    ScopedGlState state(*m_context);
+    GLint previousActive = GL_TEXTURE0;
+    GLint previousTex = 0;
+    GLint previousProgram = 0;
+    GLint previousArrayBuffer = 0;
+    GLint previousVao = 0;
+    GLint previousAttribEnabled = 0;
+    GLint previousAttribSize = 4;
+    GLint previousAttribType = GL_FLOAT;
+    GLint previousAttribNormalized = GL_FALSE;
+    GLint previousAttribStride = 0;
+    GLint previousAttribBuffer = 0;
+    void *previousAttribPointer = nullptr;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTex);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousArrayBuffer);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVao);
+    glBindVertexArray(0);
+    glGetVertexAttribiv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_ENABLED,
+                        &previousAttribEnabled);
+    glGetVertexAttribiv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_SIZE,
+                        &previousAttribSize);
+    glGetVertexAttribiv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_TYPE,
+                        &previousAttribType);
+    glGetVertexAttribiv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,
+                        &previousAttribNormalized);
+    glGetVertexAttribiv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_STRIDE,
+                        &previousAttribStride);
+    glGetVertexAttribiv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
+                        &previousAttribBuffer);
+    glGetVertexAttribPointerv(GlProgram::kPositionAttribute, GL_VERTEX_ATTRIB_ARRAY_POINTER,
+                              &previousAttribPointer);
+    const bool wasBlended = glIsEnabled(GL_BLEND);
+
+    glBindTexture(GL_TEXTURE_2D, target->name());
+    glBindFramebuffer(GL_FRAMEBUFFER, m_mipmapFramebuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDisable(GL_BLEND);
+    glUseProgram(m_mipmapProgram);
+    glUniform1i(m_mipmapSourceUniform, 0);
+    const bool hasAlpha = pixelFormatHasAlpha(target->format()) && !target->contentOpaque;
+    glUniform1f(m_mipmapHasAlphaUniform, hasAlpha ? 1.0f : 0.0f);
+
+    static constexpr float kQuad[8] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
+    glVertexAttribPointer(GlProgram::kPositionAttribute, 2, GL_FLOAT, GL_FALSE, 0, kQuad);
+    glEnableVertexAttribArray(GlProgram::kPositionAttribute);
+
+    bool ok = true;
+    int srcW = baseW;
+    int srcH = baseH;
+    int dstLevel = 1;
+    while (srcW > 1 || srcH > 1) {
+        const int dstW = std::max(1, srcW / 2);
+        const int dstH = std::max(1, srcH / 2);
+        // Allocate destination mip level, then restrict sampling strictly to the
+        // previous level so reading srcLevel while writing dstLevel has no
+        // GLES 3.0 rendering feedback loop (spec section 4.4.3.1).
+        glTexImage2D(GL_TEXTURE_2D, dstLevel, GL_RGBA, dstW, dstH, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, dstLevel - 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, dstLevel - 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->name(),
+                               dstLevel);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            ok = false;
+            break;
+        }
+        glViewport(0, 0, dstW, dstH);
+        glUniform2f(m_mipmapSrcSizeUniform, float(srcW), float(srcH));
+        glUniform2f(m_mipmapDstSizeUniform, float(dstW), float(dstH));
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        srcW = dstW;
+        srcH = dstH;
+        ++dstLevel;
+    }
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, previousAttribBuffer);
+    glVertexAttribPointer(GlProgram::kPositionAttribute, previousAttribSize,
+                          GLenum(previousAttribType), GLboolean(previousAttribNormalized),
+                          previousAttribStride, previousAttribPointer);
+    if (previousAttribEnabled)
+        glEnableVertexAttribArray(GlProgram::kPositionAttribute);
+    else
+        glDisableVertexAttribArray(GlProgram::kPositionAttribute);
+    glBindBuffer(GL_ARRAY_BUFFER, previousArrayBuffer);
+    glBindVertexArray(previousVao);
+    glUseProgram(previousProgram);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    ok ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    if (wasBlended)
+        glEnable(GL_BLEND);
+    glBindTexture(GL_TEXTURE_2D, previousTex);
+    glActiveTexture(previousActive);
+    return ok && glGetError() == GL_NO_ERROR;
+}
+
 void GlRenderPass::generateMipmaps(Texture *texture)
 {
     auto *target = dynamic_cast<GlTexture *>(texture);
@@ -528,6 +684,10 @@ void GlRenderPass::generateMipmaps(Texture *texture)
     if (!m_context->glVersion().starts_with("OpenGL ES 3")
         && !m_context->supportsGl("GL_OES_texture_npot"))
         return;
+    if (generateLinearMipmaps(target)) {
+        target->mipmapped = true;
+        return;
+    }
     glBindTexture(GL_TEXTURE_2D, target->name());
     glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);

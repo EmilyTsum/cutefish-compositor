@@ -65,6 +65,15 @@ public:
         return !m_cached->frame.damage.isEmpty();
     }
 
+    // Strictly read-only damage query without mutating m_cached.
+    bool peekDamage(const Node &root, const base::Rect &viewport, double scale = 1,
+                    uint32_t transform = 0) const
+    {
+        if (m_cached && m_cached->matches(root, viewport, scale, transform))
+            return !m_cached->frame.damage.isEmpty();
+        return !collect(root, viewport, scale, transform, {}).damage.isEmpty();
+    }
+
     std::vector<base::Rect> samples(const std::function<bool(uint64_t)> &kept = {}) const
     {
         std::vector<base::Rect> result;

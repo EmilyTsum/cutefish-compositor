@@ -150,6 +150,9 @@ public:
         float opacity = 1;
         double uniform = 0;
         double radius = 0;
+        // When true, render directly into the current target without baking a
+        // full-resolution window snapshot FBO if no fresh cached snapshot exists.
+        bool directIfUncached = false;
     };
 
     void renderPresented(render::Renderer &renderer, const Presentation &presentation) const;
@@ -245,6 +248,7 @@ private:
     void drawGenie(render::Renderer &renderer, const Sample &sample) const;
     base::Rect textureCoverage() const;
     bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale) const;
+    bool hasCurrentTexture(const render::Renderer &renderer, const base::Rect &coverage) const;
     // `repaint` receives the part to draw again, or empty for all of it.
     bool textureIsCurrent(render::Renderer &renderer, const base::Rect &coverage,
                           base::Rect *repaint) const;
@@ -258,6 +262,11 @@ private:
     mutable std::optional<Presentation> m_presentedAt;
     render::RoundedShape presentedBody(const Presentation &presentation,
                                        const base::RectF &bounds) const;
+    render::RoundedShape presentedBody(const Presentation &presentation,
+                                       const base::Rect &original,
+                                       const base::RectF &bounds) const;
+    bool canRenderDirectPresented(const Presentation &presentation) const;
+    void drawDirectPresented(render::Renderer &renderer, const Presentation &presentation) const;
     void drawPresented(render::Renderer &renderer, const Sample &value) const;
     void drawPresentedBlurs(render::Renderer &renderer, const Sample &value) const;
     bool isPresentedHidden() const { return m_presentedAt && !isVisible(); }

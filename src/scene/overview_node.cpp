@@ -1043,11 +1043,15 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
         const auto place = [&](const Node *node) {
             const auto *window = dynamic_cast<const WindowAnimation *>(node);
             const base::RectF geometry = node->absoluteGeometry();
-            if (window && geometry.intersects(output))
-                window->renderPresented(renderer, {mapped(geometry, output, bounds)});
-            else if (const auto *wallpaper = dynamic_cast<const WallpaperNode *>(node);
-                     wallpaper && geometry.intersects(output))
+            if (window && geometry.intersects(output)) {
+                WindowAnimation::Presentation presentation;
+                presentation.bounds = mapped(geometry, output, bounds);
+                presentation.directIfUncached = true;
+                window->renderPresented(renderer, presentation);
+            } else if (const auto *wallpaper = dynamic_cast<const WallpaperNode *>(node);
+                       wallpaper && geometry.intersects(output)) {
                 wallpaper->renderMapped(renderer, mapped(geometry, output, bounds));
+            }
         };
         for (const Node *node : m_backdrop)
             place(node);

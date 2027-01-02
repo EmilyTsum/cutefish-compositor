@@ -896,3 +896,93 @@ TEST(OverviewNode, DeskBarBackdropBottomInterpolatesSmoothlyOnResize)
     f.now += kSettleMs;
     EXPECT_EQ(80, backdropBottom());
 }
+
+TEST(OverviewNode, DeskPreviewRendersUncachedAndUpdatingWindowsDirectlyInOnePass)
+{
+    Fixture f;
+
+    class SnapshotCountingRenderer : public PreviewRenderer
+    {
+    public:
+        bool renderToTexture(std::unique_ptr<render::Texture> &texture, const base::Rect &bounds,
+                             const std::function<void()> &paint) override
+        {
+            if (bounds.size() != base::Size(100, 60))
+                ++windowSnapshots;
+            return PreviewRenderer::renderToTexture(texture, bounds, paint);
+        }
+
+        int windowSnapshots = 0;
+    };
+
+    SnapshotCountingRenderer renderer;
+    auto *inactiveWindow = static_cast<scene::WindowAnimation *>(
+            f.container->addChild(std::make_unique<scene::WindowAnimation>([&f] {
+                return double(f.now);
+            })));
+    inactiveWindow->setGeometry(kWindow);
+    inactiveWindow->addChild(std::make_unique<scene::ColorNode>(render::Color {0, 1, 0, 1}))
+            ->setGeometry(base::Rect(base::Point(), kWindow.size()));
+    inactiveWindow->finish();
+    inactiveWindow->setVisible(false);
+
+    auto *translucentWindow = static_cast<scene::WindowAnimation *>(
+            f.container->addChild(std::make_unique<scene::WindowAnimation>([&f] {
+                return double(f.now);
+            })));
+    translucentWindow->setGeometry(kWindow);
+    translucentWindow->addChild(std::make_unique<scene::ColorNode>(render::Color {1, 1, 0, 1}))
+            ->setGeometry(base::Rect(base::Point(), kWindow.size()));
+    translucentWindow->finish();
+    translucentWindow->setVisible(false);
+    translucentWindow->setOpacity(0.5f);
+
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    const auto paint = [&] {
+        renderer.previewDraws.clear();
+        renderer.windowSnapshots = 0;
+        renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+    };
+
+    // Only desk 2 has the uncached inactive window; OverviewNode itself renders f.window on desk 1.
+    f.node->jumpTo(1);
+    f.node->setItems({}, false);
+    deskBar->setBars({bar({barDesk(1, 340), barDesk(2, 450)}, 560)});
+    deskBar->setContent({f.desktop}, {{1, {f.window}}, {2, {inactiveWindow}}});
+
+    // Initial uncached previews render directly without allocating any window snapshot FBO.
+    paint();
+    EXPECT_EQ(2u, renderer.previewDraws.size());
+    EXPECT_EQ(0, renderer.windowSnapshots);
+
+    // Frequent damage (e.g. live video) redraws the desk preview in 1 pass with 0 window snapshots.
+    f.window->children().front()->notifyDamage(base::Rect(0, 0, 10, 10));
+    inactiveWindow->children().front()->notifyDamage(base::Rect(0, 0, 10, 10));
+    f.now += 16;
+    paint();
+    EXPECT_EQ(2u, renderer.previewDraws.size());
+    EXPECT_EQ(0, renderer.windowSnapshots);
+
+    // When OverviewNode has already baked a fresh snapshot for f.window, the preview reuses it
+    // with 0 extra snapshots.
+    f.node->setItems({f.item()}, false);
+    f.now += 16;
+    paint();
+    // 1 snapshot from OverviewNode's tile; damage again only on desk bar reuses it.
+    EXPECT_EQ(1, renderer.windowSnapshots);
+    deskBar->invalidatePreviews();
+    f.now += 16;
+    paint();
+    EXPECT_EQ(2u, renderer.previewDraws.size());
+    EXPECT_EQ(0, renderer.windowSnapshots);
+
+    // A translucent window (opacity < 1) safely falls back to the snapshot path.
+    deskBar->setContent({f.desktop}, {{1, {f.window}}, {2, {translucentWindow}}});
+    f.now += 16;
+    paint();
+    EXPECT_EQ(1u, renderer.previewDraws.size());
+    EXPECT_EQ(1, renderer.windowSnapshots);
+}
