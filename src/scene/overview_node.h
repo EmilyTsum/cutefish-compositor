@@ -230,6 +230,7 @@ public:
     struct DeskContent {
         uintptr_t id = 0;
         std::vector<const WindowAnimation *> windows;
+        bool fullscreen = false;
     };
 
     static constexpr double kCloseButtonSize = 20;

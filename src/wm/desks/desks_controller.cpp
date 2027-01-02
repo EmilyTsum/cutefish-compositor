@@ -234,6 +234,7 @@ void DesksController::onOutputTopologyChanged(
         }
     }
     updateDeskVisibility();
+    updateFullscreenBackdrops();
     if (!previous.empty())
         notify([](DesksObserver *observer) { observer->onDeskOutputsChanged(); });
 }
@@ -820,6 +821,22 @@ void DesksController::updateDeskVisibility()
     }
 }
 
+void DesksController::updateFullscreenBackdrops()
+{
+    if (!m_manager)
+        return;
+    std::vector<base::Rect> backdrops;
+    for (const auto &[id, state] : m_outputDesks) {
+        if (!state || !state->activeDesk || !state->activeDesk->isFullscreen())
+            continue;
+        const base::Rect bounds =
+                state->bounds.isEmpty() ? m_manager->outputBounds() : state->bounds;
+        if (!bounds.isEmpty())
+            backdrops.push_back(bounds);
+    }
+    m_manager->setFullscreenBackdrops(backdrops);
+}
+
 void DesksController::updateDeskVisibility(Window *window)
 {
     const Desk *desk = deskOf(window);
@@ -869,6 +886,7 @@ void DesksController::activateDeskInternal(Desk *desk, bool updateWindowActivati
     // The ending desk shows before the old one hides.
     desk->activate(updateWindowActivation);
     old->deactivate(updateWindowActivation);
+    updateFullscreenBackdrops();
 
     CF_DEBUG(cfCompositor) << "desk" << deskIndex(desk) << "active";
     notify([desk, old](DesksObserver *observer) {

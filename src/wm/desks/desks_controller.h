@@ -223,6 +223,7 @@ private:
     void assignWindow(Window *window, Desk *desk);
     void updateDeskVisibility();
     void updateDeskVisibility(Window *window);
+    void updateFullscreenBackdrops();
     bool isDeskWindow(const Window *window) const;
     Desk *defaultDeskForWindow(const Window *window) const;
     Window *transientRoot(Window *window) const;

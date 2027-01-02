@@ -949,17 +949,20 @@ void OverviewDeskBarNode::setContent(std::vector<const Node *> backdrop,
         for (auto &[key, preview] : m_previews)
             preview.stale = true;
     } else {
-        const auto findWindows = [](const std::vector<DeskContent> &list, uintptr_t id)
-                -> const std::vector<const WindowAnimation *> * {
+        const auto findDesk = [](const std::vector<DeskContent> &list, uintptr_t id)
+                -> const DeskContent * {
             const auto it = std::find_if(list.begin(), list.end(), [id](const DeskContent &desk) {
                 return desk.id == id;
             });
-            return it != list.end() ? &it->windows : nullptr;
+            return it != list.end() ? &*it : nullptr;
         };
         for (auto &[key, preview] : m_previews) {
-            const auto *before = findWindows(m_desks, key.second);
-            const auto *after = findWindows(desks, key.second);
-            if (!before != !after || (before && after && *before != *after))
+            const auto *before = findDesk(m_desks, key.second);
+            const auto *after = findDesk(desks, key.second);
+            if (!before != !after
+                || (before && after
+                    && (before->windows != after->windows
+                        || before->fullscreen != after->fullscreen)))
                 preview.stale = true;
         }
     }
@@ -967,7 +970,8 @@ void OverviewDeskBarNode::setContent(std::vector<const Node *> backdrop,
             || m_desks.size() != desks.size()
             || !std::equal(m_desks.begin(), m_desks.end(), desks.begin(),
                            [](const DeskContent &a, const DeskContent &b) {
-                               return a.id == b.id && a.windows == b.windows;
+                               return a.id == b.id && a.windows == b.windows
+                                       && a.fullscreen == b.fullscreen;
                            });
     m_backdrop = std::move(backdrop);
     m_desks = std::move(desks);
@@ -1009,12 +1013,16 @@ uint64_t OverviewDeskBarNode::previewSignature(const Bar &bar, uintptr_t deskId)
         hashRect(seed, abs);
         hashSubtree(seed, *node);
     };
-    for (const Node *node : m_backdrop)
-        include(node);
     const auto content = std::find_if(m_desks.begin(), m_desks.end(),
                                       [deskId](const DeskContent &desk) {
                                           return desk.id == deskId;
                                       });
+    const bool fullscreen = content != m_desks.end() && content->fullscreen;
+    hashCombine(seed, fullscreen ? 1ULL : 0ULL);
+    if (!fullscreen) {
+        for (const Node *node : m_backdrop)
+            include(node);
+    }
     if (content != m_desks.end()) {
         for (const WindowAnimation *window : content->windows)
             include(window);
@@ -1053,12 +1061,14 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
                 wallpaper->renderMapped(renderer, mapped(geometry, output, bounds));
             }
         };
-        for (const Node *node : m_backdrop)
-            place(node);
         const auto content = std::find_if(m_desks.begin(), m_desks.end(),
                                           [&](const DeskContent &content) {
                                               return content.id == bar.desks[desk].id;
                                           });
+        if (content == m_desks.end() || !content->fullscreen) {
+            for (const Node *node : m_backdrop)
+                place(node);
+        }
         if (content != m_desks.end()) {
             for (const WindowAnimation *window : content->windows)
                 place(window);

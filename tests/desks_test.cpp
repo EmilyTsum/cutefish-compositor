@@ -1515,3 +1515,31 @@ TEST_F(DeskAnimationTest, ExitingFullscreenSkipsAnimationWhenOriginDiffersFromRe
     EXPECT_TRUE(window->isVisible());
     EXPECT_EQ(window, active());
 }
+
+TEST_F(DeskAnimationTest, FullscreenSpaceShowsPureBlackBackdropOnlyWhileActive)
+{
+    Desk *origin = desk(0);
+    Window *window = makeWindow();
+    EXPECT_FALSE(manager.hasFullscreenBackdrop(kOutput));
+
+    window->setFullscreen(true);
+    finish();
+    Desk *space = desks->deskOf(window);
+    ASSERT_TRUE(space && space->isFullscreen());
+    EXPECT_TRUE(manager.hasFullscreenBackdrop(kOutput));
+
+    // Switching back to the normal desk hides the black backdrop.
+    desks->activateDesk(origin, DesksSwitchSource::DeskSwitchShortcut);
+    finish();
+    EXPECT_FALSE(manager.hasFullscreenBackdrop(kOutput));
+
+    // Switching back to the fullscreen Space restores the black backdrop.
+    desks->activateDesk(space, DesksSwitchSource::DeskSwitchShortcut);
+    finish();
+    EXPECT_TRUE(manager.hasFullscreenBackdrop(kOutput));
+
+    // Exiting fullscreen removes the black backdrop.
+    window->setFullscreen(false);
+    finish();
+    EXPECT_FALSE(manager.hasFullscreenBackdrop(kOutput));
+}

@@ -440,7 +440,7 @@ void OverviewController::updateBackdrop()
         std::vector<scene::OverviewDeskBarNode::DeskContent> contents;
         for (const auto &bar : m_barDesks) {
             for (const Desk *desk : bar)
-                contents.push_back({desk->id(), {}});
+                contents.push_back({desk->id(), {}, desk->isFullscreen()});
         }
         for (Window *window : windows) {
             if (window->isShellWindow() || layerFor(window) != StackingLayer::Normal

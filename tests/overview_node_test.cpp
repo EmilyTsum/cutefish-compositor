@@ -986,3 +986,30 @@ TEST(OverviewNode, DeskPreviewRendersUncachedAndUpdatingWindowsDirectlyInOnePass
     EXPECT_EQ(1u, renderer.previewDraws.size());
     EXPECT_EQ(1, renderer.windowSnapshots);
 }
+
+TEST(OverviewNode, FullscreenDeskPreviewSkipsWallpaperBackdrop)
+{
+    Fixture f;
+    PreviewRenderer renderer;
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    f.node->jumpTo(1);
+    f.node->setItems({}, false);
+    deskBar->setBars({bar({barDesk(1, 340), barDesk(2, 450)}, 560)});
+    deskBar->setContent({f.desktop}, {{1, {}, false}, {2, {}, true}});
+
+    renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
+    renderer.frameTime = double(f.now);
+    f.container->render(renderer);
+
+    // Desk 1 (normal) renders kBlack + f.desktop (blue fill); desk 2 (fullscreen) renders
+    // only kBlack and skips m_backdrop.
+    int blueFills = 0;
+    for (const auto &call : renderer.calls) {
+        if (call.kind == "fill" && call.color.b == 1.0f && call.color.r == 0.0f)
+            ++blueFills;
+    }
+    // OverviewNode draws f.desktop once in-place; Desk 1 draws f.desktop once in its preview;
+    // Desk 2 (fullscreen) must NOT draw f.desktop in its preview.
+    EXPECT_EQ(2, blueFills);
+}

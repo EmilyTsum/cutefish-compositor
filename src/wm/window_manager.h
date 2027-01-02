@@ -297,6 +297,8 @@ public:
     const MenuBarPolicy &menuBarPolicy() const { return m_menuBarPolicy; }
     void setNotchBars(const std::vector<base::Rect> &bars);
     bool hasNotchBar(const base::Rect &output) const;
+    void setFullscreenBackdrops(const std::vector<base::Rect> &backdrops);
+    bool hasFullscreenBackdrop(const base::Rect &output) const;
     base::Signal<> menuBarPolicyChanged;
     base::Signal<> notchBarsChanged;
     void setWindowOutput(Window *window, const std::string &waylandName);
@@ -426,6 +428,7 @@ private:
     std::unique_ptr<StatusItems> m_statusItems;
     MenuBarPolicy m_menuBarPolicy;
     std::vector<scene::Node *> m_notchBars;
+    std::vector<scene::Node *> m_fullscreenBackdrops;
     std::vector<scene::Node *> m_deskOverlays;
     bool m_dockTransitionsAbovePanels = true;
     scene::MinimizeEffect m_minimizeEffect = scene::MinimizeEffect::Scale;

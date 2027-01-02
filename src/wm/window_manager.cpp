@@ -156,6 +156,9 @@ WindowManager::~WindowManager()
     for (scene::Node *bar : m_notchBars)
         bar->parent()->removeChild(bar);
     m_notchBars.clear();
+    for (scene::Node *backdrop : m_fullscreenBackdrops)
+        backdrop->parent()->removeChild(backdrop);
+    m_fullscreenBackdrops.clear();
     m_activation.removeObserver(this);
     m_statusItems.reset();
     m_showDesktop.reset();
@@ -456,6 +459,35 @@ void WindowManager::setNotchBars(const std::vector<base::Rect> &bars)
     }
     restackScene();
     notchBarsChanged();
+    m_compositor->scheduleRepaint();
+}
+
+bool WindowManager::hasFullscreenBackdrop(const base::Rect &output) const
+{
+    return std::ranges::any_of(m_fullscreenBackdrops, [&](const scene::Node *backdrop) {
+        return backdrop->geometry().intersects(output);
+    });
+}
+
+void WindowManager::setFullscreenBackdrops(const std::vector<base::Rect> &backdrops)
+{
+    scene::Node *container = m_compositor ? m_compositor->surfaceContainer() : nullptr;
+    if (!container
+        || std::ranges::equal(m_fullscreenBackdrops, backdrops, {}, &scene::Node::geometry))
+        return;
+    for (scene::Node *backdrop : m_fullscreenBackdrops)
+        container->removeChild(backdrop);
+    m_fullscreenBackdrops.clear();
+    for (const base::Rect &bounds : backdrops) {
+        if (bounds.isEmpty())
+            continue;
+        auto backdrop = std::make_unique<scene::ColorNode>(
+                render::Color {0, 0, 0, 1}, "fullscreen-space-backdrop");
+        backdrop->setEventTargetingBlocked(true);
+        backdrop->setGeometry(bounds);
+        m_fullscreenBackdrops.push_back(container->addChild(std::move(backdrop)));
+    }
+    restackScene();
     m_compositor->scheduleRepaint();
 }
 
@@ -1046,8 +1078,14 @@ void WindowManager::restackScene()
                 managedNodes.push_back(overlay);
         }
     };
+    bool appendedBackdrops = false;
     bool appendedAuxiliary = false;
     for (Window *window : m_stackingOrder) {
+        if (!appendedBackdrops && layerFor(window) >= StackingLayer::Normal) {
+            managedNodes.insert(managedNodes.end(), m_fullscreenBackdrops.begin(),
+                                m_fullscreenBackdrops.end());
+            appendedBackdrops = true;
+        }
         if (!appendedAuxiliary && layerFor(window) > StackingLayer::Normal) {
             appendAuxiliary();
             appendedAuxiliary = true;
@@ -1069,6 +1107,10 @@ void WindowManager::restackScene()
         }
     }
 
+    if (!appendedBackdrops) {
+        managedNodes.insert(managedNodes.end(), m_fullscreenBackdrops.begin(),
+                            m_fullscreenBackdrops.end());
+    }
     if (!appendedAuxiliary)
         appendAuxiliary();
 
