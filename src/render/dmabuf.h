@@ -19,6 +19,7 @@
 
 #include "core/scoped_fd.h"
 #include "render/texture.h"
+#include "render/yuv.h"
 #include "base/geometry.h"
 
 namespace cutefish::render {
@@ -65,7 +66,8 @@ public:
 
     // The plane fds must outlive the returned texture; null when the import
     // fails.
-    virtual std::shared_ptr<Texture> importDmaBuf(const DmaBufAttributes& attributes) = 0;
+    virtual std::shared_ptr<Texture> importDmaBuf(const DmaBufAttributes& attributes,
+                                                  YuvEncoding encoding = {}) = 0;
 };
 
 } // namespace cutefish::render

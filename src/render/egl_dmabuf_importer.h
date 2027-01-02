@@ -32,10 +32,10 @@ public:
     dev_t mainDevice() const { return m_dmaBufMainDevice; }
     dev_t scanoutDevice() const { return m_dmaBufScanoutDevice; }
 
-    std::shared_ptr<Texture> import(const DmaBufAttributes &attributes);
+    std::shared_ptr<Texture> import(const DmaBufAttributes &attributes, YuvEncoding encoding);
 
     // Or EGL_NO_IMAGE_KHR; the caller destroys it with eglDestroyImageKHR.
-    EGLImageKHR createImage(const DmaBufAttributes &attributes) const;
+    EGLImageKHR createImage(const DmaBufAttributes &attributes, YuvEncoding encoding = {}) const;
 
 private:
     std::shared_ptr<EglContext> m_context;

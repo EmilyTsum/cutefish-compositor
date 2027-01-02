@@ -75,6 +75,7 @@ class FakeDmaBufDevice : public render::DmaBufDevice
 public:
     struct ImportRecord {
         base::Size size;
+        render::YuvEncoding encoding;
         uint32_t format = 0;
         uint64_t modifier = 0;
         bool yInvert = false;
@@ -98,9 +99,10 @@ public:
     dev_t dmaBufScanoutDevice() const override { return m_scanoutDevice; }
 
     std::shared_ptr<render::Texture> importDmaBuf(
-        const render::DmaBufAttributes& attributes) override
+        const render::DmaBufAttributes& attributes, render::YuvEncoding encoding) override
     {
         ImportRecord record;
+        record.encoding = encoding;
         record.size = attributes.size;
         record.format = attributes.format;
         record.modifier = attributes.modifier;
@@ -654,7 +656,8 @@ TEST_F(DmaBufTest, NoGlobalWithoutAnImportableFormat)
     public:
         const render::DmaBufFormats& dmaBufFormats() const override { return m_formats; }
         dev_t dmaBufMainDevice() const override { return 0; }
-        std::shared_ptr<render::Texture> importDmaBuf(const render::DmaBufAttributes&) override
+        std::shared_ptr<render::Texture> importDmaBuf(const render::DmaBufAttributes&,
+                                                       render::YuvEncoding) override
         {
             return nullptr;
         }
@@ -997,6 +1000,45 @@ TEST(DmaBufBufferTest, TheImportedTextureIsReusedAcrossCommits)
     EXPECT_EQ(buffer->texture().get(), buffer->texture().get());
     EXPECT_EQ(buffer->attributes().modifier, kModifierA);
     EXPECT_EQ(buffer->attributes().planes.size(), 1u);
+}
+
+TEST(DmaBufBufferTest, YuvViewsCanBeSharedAcrossDifferentSurfaceColors)
+{
+    FakeDmaBufDevice device;
+    auto attributes = makeAttributes(base::Size(8, 8));
+    attributes.format = DRM_FORMAT_NV12;
+    scene::Scene scene;
+    compositor::Compositor compositor(scene.root());
+    compositor.setDmaBufDevice(&device);
+    auto buffer = compositor.createDmaBufBuffer(std::move(attributes));
+    ASSERT_TRUE(buffer);
+    auto first = compositor.createSurface();
+    auto second = compositor.createSurface();
+    testsupport::FakeRenderer renderer;
+    first->attach(buffer, {});
+    first->commit();
+    ASSERT_TRUE(first->updateTexture(renderer));
+    auto* sdr = first->node()->texture();
+    second->setColorDescription(core::ColorDescription::bt2020());
+    second->attach(buffer, {});
+    second->commit();
+    ASSERT_TRUE(second->updateTexture(renderer));
+    auto* hdr = second->node()->texture();
+    ASSERT_NE(sdr, hdr);
+    EXPECT_EQ(first->node()->texture(), sdr);
+
+    first->setColorDescription(core::ColorDescription::bt2020());
+    first->commit();
+    ASSERT_TRUE(first->updateTexture(renderer));
+    EXPECT_EQ(first->node()->texture(), hdr);
+    second->setColorDescription(core::ColorDescription::srgb());
+    second->commit();
+    ASSERT_TRUE(second->updateTexture(renderer));
+    EXPECT_EQ(second->node()->texture(), sdr);
+    EXPECT_EQ(first->node()->texture(), hdr);
+    ASSERT_EQ(device.imports.size(), 2u);
+    EXPECT_EQ(device.imports[0].encoding.matrix, render::YuvMatrix::Bt709);
+    EXPECT_EQ(device.imports[1].encoding.matrix, render::YuvMatrix::Bt2020);
 }
 
 TEST(DmaBufBufferTest, ReleaseWaitsForDetachBecauseClientStorageIsSampled)

@@ -64,6 +64,12 @@ public:
     // Null for buffers whose pixels() have to be copied.
     virtual std::shared_ptr<render::Texture> texture() const { return nullptr; }
 
+    virtual std::shared_ptr<render::Texture> textureForColor(render::DmaBufDevice*,
+                                                             const core::ColorDescription&)
+    {
+        return texture();
+    }
+
     virtual bool retainsClientStorage() const { return true; }
 
     // Non-null for buffers a display controller may scan out directly.

@@ -23,6 +23,7 @@
 #include "core/main_loop.h"
 #include "core/scoped_fd.h"
 #include "render/drm_syncobj.h"
+#include "render/drm_yuv.h"
 #include "render/renderer.h"
 #include "scene/surface_node.h"
 
@@ -682,6 +683,14 @@ void Surface::applyCachedState()
             || m_state.basicState.clientScale != m_cached.basicState.clientScale
             || m_state.basicState.bufferTransform != m_cached.basicState.bufferTransform
             || m_state.basicState.colorDescription != m_cached.basicState.colorDescription;
+    // A color-only commit can change the EGLImage conversion without a
+    // new attachment. Never re-upload released SHM storage here.
+    if (!m_cached.buffer && !m_textureDirty && m_node && m_node->scanoutBuffer()
+        && m_state.basicState.colorDescription != m_cached.basicState.colorDescription
+        && render::isYuvFormat(m_node->scanoutBuffer()->scanoutAttributes().format)) {
+        m_uploadBuffer = buffer();
+        m_textureDirty = bool(m_uploadBuffer);
+    }
     const base::Point offset = m_state.basicState.offset + m_cached.basicState.offset;
     m_state.basicState = m_cached.basicState;
     m_state.basicState.offset = offset;
@@ -1223,7 +1232,8 @@ bool Surface::updateTexture(render::Renderer &renderer)
     m_node->setAcquireFence(buffer->acquireFence().duplicate());
 
     // A DMA-BUF is sampled in place, so the release waits for detach instead.
-    if (std::shared_ptr<render::Texture> imported = buffer->texture()) {
+    if (auto imported = buffer->textureForColor(m_compositor ? m_compositor->dmaBufDevice() : nullptr,
+                                                colorDescription())) {
         m_node->setTexture(std::move(imported));
         // Aliased so the scanout view keeps the whole wl_buffer alive while KMS
         // shows it.
