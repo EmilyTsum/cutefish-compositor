@@ -397,20 +397,23 @@ std::array<float, 3> ColorConversion::apply(float r, float g, float b) const
     if (needsToneMap) {
         // Tone-map by max-RGB component and scale all three channels together
         // so no channel clips while highlight chromaticity stays intact.
-        // When an ext_linear client already adapted its peaks to this display's
-        // headroom, keep 0..95% of headroom 1:1 and only roll off overshoots.
+        // Blend smoothly between a tight 0.95*H knee (when an ext_linear client
+        // already adapted to this display's headroom) and the standard 0.8*H
+        // knee across [1.02, 1.35] so EDR ramps never exhibit a brightness jump.
         const float peakChannel = std::max({0.0f, linearR, linearG, linearB});
+        const float defaultKnee =
+                std::max(0.8f * targetHeadroom, std::min(0.95f, 0.95f * targetHeadroom));
+        const float tightKnee = 0.95f * targetHeadroom;
+        const float t = (sourceTf == TransferFunction::Linear
+                         && targetTf == TransferFunction::Linear)
+                ? std::clamp((sourceHeadroom / targetHeadroom - 1.02f) / 0.33f, 0.0f, 1.0f)
+                : 1.0f;
+        const float knee = tightKnee + (defaultKnee - tightKnee) * t;
         float mappedPeak = peakChannel;
-        if (sourceTf == TransferFunction::Linear && targetTf == TransferFunction::Linear
-            && sourceHeadroom <= targetHeadroom * 1.02f) {
-            const float knee = 0.95f * targetHeadroom;
-            if (peakChannel > knee) {
-                const float span = std::max(targetHeadroom - knee, 1e-5f);
-                const float excess = peakChannel - knee;
-                mappedPeak = knee + span * excess / (excess + span);
-            }
-        } else {
-            mappedPeak = toneMapToPeak(peakChannel, targetReferenceLuminance, targetMaxLuminance);
+        if (peakChannel > knee) {
+            const float span = std::max(targetHeadroom - knee, 1e-5f);
+            const float excess = peakChannel - knee;
+            mappedPeak = knee + span * excess / (excess + span);
         }
         const float ratio = peakChannel > 1e-6f ? mappedPeak / peakChannel : 1.0f;
         mappedR = linearR * ratio;
