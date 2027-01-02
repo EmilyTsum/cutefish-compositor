@@ -196,12 +196,20 @@ void OverviewController::buildBars()
             return count * width + (count - 1) * kBarSpacing
                     + (canAdd ? kBarSpacing + newDesk : 0);
         };
+        const double spacingTotal = std::max(0, count - 1 + (canAdd ? 1 : 0)) * kBarSpacing;
         const double room = work.width() - 2 * kMargin;
-        if (total() > room && total() > 0) {
-            const double shrink = room / total();
+        const double itemsWidth = count * width + newDesk;
+        if (total() > room && itemsWidth > 0) {
+            const double available = std::max(0.0, room - spacingTotal);
+            const double shrink = available / itemsWidth;
             height = std::floor(height * shrink);
-            width = std::floor(width * shrink);
-            newDesk = canAdd ? std::floor(width / 2) : 0;
+            width = std::round(height * aspect);
+            newDesk = canAdd ? std::round(width / 2) : 0;
+            while (height > 1 && total() > room) {
+                --height;
+                width = std::round(height * aspect);
+                newDesk = canAdd ? std::round(width / 2) : 0;
+            }
         }
         double x = std::round(centerPixel(work).x() + 0.5 - total() / 2);
         const double y = top + margin;

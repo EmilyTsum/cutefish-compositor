@@ -128,11 +128,36 @@ base::Rect viewportOf(const render::Renderer &renderer, const Node &node)
     return viewport.isEmpty() ? node.absoluteGeometry() : viewport;
 }
 
+std::string outputKey(const base::Rect &output)
+{
+    return std::format("{},{},{},{}", output.x(), output.y(), output.width(), output.height());
+}
+
 std::pair<std::string, uintptr_t> previewKey(const OverviewDeskBarNode::Bar &bar, uintptr_t desk)
 {
-    return {std::format("{},{},{},{}", bar.output.x(), bar.output.y(), bar.output.width(),
-                        bar.output.height()),
-            desk};
+    return {outputKey(bar.output), desk};
+}
+
+void hashCombine(uint64_t &seed, uint64_t value)
+{
+    seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+}
+
+void hashRect(uint64_t &seed, const base::Rect &rect)
+{
+    hashCombine(seed, (uint64_t(uint32_t(rect.x())) << 32) | uint32_t(rect.y()));
+    hashCombine(seed, (uint64_t(uint32_t(rect.width())) << 32) | uint32_t(rect.height()));
+}
+
+void hashSubtree(uint64_t &seed, const Node &node)
+{
+    hashCombine(seed, node.damageId());
+    hashCombine(seed, node.revision());
+    hashCombine(seed, node.contentRevision());
+    hashCombine(seed, uint64_t(node.isVisible()));
+    hashRect(seed, node.geometry());
+    for (const Node *child : node.children())
+        hashSubtree(seed, *child);
 }
 
 std::vector<OverviewDeskBarNode::Desk>::const_iterator
@@ -889,6 +914,13 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
             motion.newDesk = std::move(was.newDesk);
             motion.newDesk.moveTo(old->newDesk, bar.newDesk, now);
         }
+
+        const double oldBottom = was.bottomAt(old->bounds.bottom(), now);
+        if (std::abs(old->bounds.bottom() - bar.bounds.bottom()) > 1e-6) {
+            motion.bottom = motion::Tween(now, oldBottom, bar.bounds.bottom(), kShiftDurationMs);
+        } else if (was.isBottomMoving(now)) {
+            motion.bottom = was.bottom;
+        }
     }
     std::erase_if(m_leaving, [&](const Leaving &leaving) {
         return std::none_of(bars.begin(), bars.end(), [&](const Bar &bar) {
@@ -903,6 +935,11 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
                 });
             });
         });
+        std::erase_if(m_backdropBlurOwners, [&](const auto &entry) {
+            return std::none_of(bars.begin(), bars.end(), [&](const Bar &bar) {
+                return outputKey(bar.output) == entry.first;
+            });
+        });
     }
     m_bars = std::move(bars);
     m_motions = std::move(motions);
@@ -912,9 +949,35 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
 void OverviewDeskBarNode::setContent(std::vector<const Node *> backdrop,
                                      std::vector<DeskContent> desks)
 {
+    const bool backdropChanged = m_backdrop != backdrop;
+    if (backdropChanged) {
+        for (auto &[key, preview] : m_previews)
+            preview.stale = true;
+    } else {
+        const auto findWindows = [](const std::vector<DeskContent> &list, uintptr_t id)
+                -> const std::vector<const WindowAnimation *> * {
+            const auto it = std::find_if(list.begin(), list.end(), [id](const DeskContent &desk) {
+                return desk.id == id;
+            });
+            return it != list.end() ? &it->windows : nullptr;
+        };
+        for (auto &[key, preview] : m_previews) {
+            const auto *before = findWindows(m_desks, key.second);
+            const auto *after = findWindows(desks, key.second);
+            if (!before != !after || (before && after && *before != *after))
+                preview.stale = true;
+        }
+    }
+    const bool contentChanged = backdropChanged
+            || m_desks.size() != desks.size()
+            || !std::equal(m_desks.begin(), m_desks.end(), desks.begin(),
+                           [](const DeskContent &a, const DeskContent &b) {
+                               return a.id == b.id && a.windows == b.windows;
+                           });
     m_backdrop = std::move(backdrop);
     m_desks = std::move(desks);
-    invalidatePreviews();
+    if (contentChanged)
+        notifyChanged();
 }
 
 void OverviewDeskBarNode::invalidatePreviews()
@@ -935,24 +998,55 @@ double OverviewDeskBarNode::slideOffset(const Bar &bar, double progress)
     return -(1 - std::clamp(progress, 0.0, 1.0)) * (bar.bounds.bottom() - bar.output.top());
 }
 
-void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &bar, int desk,
-                                        double now) const
+uint64_t OverviewDeskBarNode::previewSignature(const Bar &bar, uintptr_t deskId) const
+{
+    uint64_t seed = 0xcbf29ce484222325ULL;
+    const base::RectF output(bar.output);
+    const auto include = [&](const Node *node) {
+        if (!node)
+            return;
+        const base::Rect abs = node->absoluteGeometry();
+        if (!base::RectF(abs).intersects(output))
+            return;
+        if (!dynamic_cast<const WindowAnimation *>(node)
+            && !dynamic_cast<const WallpaperNode *>(node))
+            return;
+        hashRect(seed, abs);
+        hashSubtree(seed, *node);
+    };
+    for (const Node *node : m_backdrop)
+        include(node);
+    const auto content = std::find_if(m_desks.begin(), m_desks.end(),
+                                      [deskId](const DeskContent &desk) {
+                                          return desk.id == deskId;
+                                      });
+    if (content != m_desks.end()) {
+        for (const WindowAnimation *window : content->windows)
+            include(window);
+    }
+    return seed;
+}
+
+uint64_t OverviewDeskBarNode::backdropBlurOwner(const Bar &bar) const
+{
+    uint64_t &owner = m_backdropBlurOwners[outputKey(bar.output)];
+    if (owner == 0)
+        owner = nextDamageId();
+    return owner;
+}
+
+void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &bar, int desk) const
 {
     if (renderer.capturing)
         return;
     const base::RectF bounds = bar.desks[desk].bounds;
     Preview &preview = m_previews[previewKey(bar, bar.desks[desk].id)];
-    const bool live = bar.desks[desk].active && now - preview.drawnAt >= kPreviewRefreshMs;
+    const uint64_t signature = previewSignature(bar, bar.desks[desk].id);
     const bool sameSize = std::abs(preview.bounds.width() - bounds.width()) < 1e-6
             && std::abs(preview.bounds.height() - bounds.height()) < 1e-6;
-    if (preview.texture && !preview.stale && !live && sameSize
+    if (preview.texture && !preview.stale && preview.signature == signature && sameSize
         && preview.scale == renderer.rasterScale())
         return;
-    if (m_previewsLeft <= 0) {
-        notifyChanged();
-        return;
-    }
-    --m_previewsLeft;
     const base::RectF output(bar.output);
     const base::Rect target = bounds.toEnclosingRect();
     const bool drawn = renderer.renderToTexture(preview.texture, target, [&] {
@@ -986,7 +1080,7 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
         preview.texture->label = "overview preview";
     preview.bounds = bounds;
     preview.scale = renderer.rasterScale();
-    preview.drawnAt = now;
+    preview.signature = signature;
     preview.stale = false;
 }
 
@@ -1078,16 +1172,21 @@ void OverviewDeskBarNode::setAccentColor(const render::Color &color)
 
 // Across the whole output's top edge, coming down with the desks.
 void OverviewDeskBarNode::renderBackdrop(render::Renderer &renderer, const Bar &bar,
-                                         double progress) const
+                                         const BarMotion *motion, double progress,
+                                         double now) const
 {
     const double density = renderer.rasterScale();
-    const double bottom = snap(bar.bounds.bottom() + slideOffset(bar, progress), density);
+    const double restBottom = motion ? motion->bottomAt(bar.bounds.bottom(), now)
+                                     : bar.bounds.bottom();
+    const double offset = -(1 - std::clamp(progress, 0.0, 1.0)) * (restBottom - bar.output.top());
+    const double bottom = snap(restBottom + offset, density);
     const base::RectF output(bar.output);
     if (bottom <= output.top())
         return;
     const base::RectF rect =
             base::RectF::fromEdges(output.left(), output.top(), output.right(), bottom);
-    renderer.drawBackgroundBlur(rect.toEnclosingRect(), 0, rect.toEnclosingRect());
+    renderer.drawBackgroundBlur(rect.toEnclosingRect(), 0, rect.toEnclosingRect(), {}, {},
+                                backdropBlurOwner(bar));
     renderer.fillRectF(rect, deskBarColors(m_darkMode).backdrop);
 }
 
@@ -1097,7 +1196,7 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
     const double density = renderer.rasterScale();
     const double offset = snap(slideOffset(bar, progress), density);
     const float opacity = float(std::clamp(progress, 0.0, 1.0));
-    bool moving = false;
+    bool moving = motion && motion->isBottomMoving(now);
 
     for (const Leaving &leaving : m_leaving) {
         if (leaving.bar.output != bar.output)
@@ -1138,7 +1237,7 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
                 placement = &it->second;
         }
         const base::RectF rect = place(placement, desk.bounds);
-        updatePreview(renderer, bar, index, now);
+        updatePreview(renderer, bar, index);
         const auto preview = m_previews.find(previewKey(bar, desk.id));
         renderDesk(renderer, desk, rect, placement ? placement->scaleAt(now) : 1,
                    preview != m_previews.end() ? preview->second.texture.get() : nullptr,
@@ -1164,16 +1263,15 @@ void OverviewDeskBarNode::render(render::Renderer &renderer) const
     const double now = renderer.frameTime >= 0 ? renderer.frameTime : m_overview->clockTime();
     const base::Rect viewport = viewportOf(renderer, *this);
     const double progress = m_overview->progress(now);
-    m_previewsLeft = kPreviewsPerFrame;
     std::erase_if(m_leaving, [now](const Leaving &leaving) {
         return leaving.fade.isFinished(now);
     });
     for (size_t index = 0; index < m_bars.size(); ++index) {
         const Bar &bar = m_bars[index];
         if (bar.output.intersects(viewport)) {
-            renderBackdrop(renderer, bar, progress);
-            renderBar(renderer, bar, index < m_motions.size() ? &m_motions[index] : nullptr,
-                      progress, now);
+            const BarMotion *motion = index < m_motions.size() ? &m_motions[index] : nullptr;
+            renderBackdrop(renderer, bar, motion, progress, now);
+            renderBar(renderer, bar, motion, progress, now);
         }
     }
     m_overview->renderDragged(renderer);

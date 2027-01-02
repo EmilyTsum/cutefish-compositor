@@ -872,8 +872,9 @@ TEST_F(OverviewTest, EveryDeskPreviewShowsItsWindows)
     show();
     bar->invalidatePreviews();
     paint();
-    paint();
     EXPECT_TRUE(drewContentOf(there));
+    paint();
+    EXPECT_FALSE(drewContentOf(there));
 }
 
 TEST_F(OverviewTest, ADraggedWindowShrinksOnItsWayToTheBar)
@@ -1693,4 +1694,43 @@ TEST_F(MultiOutputOverviewTest, DraggingAWindowOntoAnotherDisplaysBarDoesNotHigh
     EXPECT_TRUE(overview->bars()[1].newDeskHighlighted);
     click(otherNew);
     EXPECT_EQ(2u, desks->desksForOutput(displayId("b"))->desks.size());
+}
+
+TEST_F(OverviewTest, OverflowingDeskBarStaysWithinRoomAndPreservesAspectRatio)
+{
+    const base::Rect kNarrow(0, 0, 640, 480);
+    manager.setOutputBounds(kNarrow);
+    const double aspect = double(kNarrow.width()) / kNarrow.height();
+    const double minLeft = kNarrow.left() + OverviewController::kMargin;
+    const double maxRight = kNarrow.right() - OverviewController::kMargin;
+
+    for (int i = 1; i < DesksController::kMaxDesks - 1; ++i)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Api));
+    show();
+
+    const auto checkFit = [&] {
+        ASSERT_EQ(1u, overview->bars().size());
+        const auto &bar = overview->bars()[0];
+        ASSERT_FALSE(bar.desks.empty());
+        const double firstLeft = bar.desks.front().bounds.left();
+        const double lastRight = bar.newDesk.isEmpty() ? bar.desks.back().bounds.right()
+                                                       : bar.newDesk.right();
+        EXPECT_GE(firstLeft, minLeft);
+        EXPECT_LE(lastRight, maxRight);
+        for (const auto &desk : bar.desks) {
+            EXPECT_GT(desk.bounds.height(), 0);
+            EXPECT_DOUBLE_EQ(std::round(desk.bounds.height() * aspect), desk.bounds.width());
+        }
+    };
+
+    // 7 desks + new-desk button overflows 640px width.
+    ASSERT_EQ(7u, desks->desks().size());
+    ASSERT_FALSE(overview->bars()[0].newDesk.isEmpty());
+    checkFit();
+
+    // 8 desks (at kMaxDesks, no new-desk button) also overflows 640px width.
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Api));
+    ASSERT_EQ(8u, desks->desks().size());
+    ASSERT_TRUE(overview->bars()[0].newDesk.isEmpty());
+    checkFit();
 }

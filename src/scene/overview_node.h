@@ -240,8 +240,6 @@ public:
 
     static constexpr double kPreviewRadius = 8;
     static constexpr int kLabelPixelSize = 12;
-    static constexpr double kPreviewRefreshMs = 500;
-    static constexpr int kPreviewsPerFrame = 1;
 
     static constexpr double kShiftDurationMs = 150;
     static constexpr double kAddScaleDelayMs = 50;
@@ -277,7 +275,7 @@ private:
         std::unique_ptr<render::Texture> texture;
         base::RectF bounds;
         double scale = 0;
-        double drawnAt = -1;
+        uint64_t signature = 0;
         bool stale = true;
     };
 
@@ -298,6 +296,17 @@ private:
     struct BarMotion {
         std::map<uintptr_t, Placement> desks;
         Placement newDesk;
+        std::optional<motion::Tween> bottom;
+
+        double bottomAt(double restBottom, double now) const
+        {
+            return bottom ? bottom->value(now) : restBottom;
+        }
+
+        bool isBottomMoving(double now) const
+        {
+            return bottom && !bottom->isFinished(now);
+        }
     };
 
     struct Leaving {
@@ -309,14 +318,17 @@ private:
         motion::Tween fade;
     };
 
-    void renderBackdrop(render::Renderer &renderer, const Bar &bar, double progress) const;
+    void renderBackdrop(render::Renderer &renderer, const Bar &bar, const BarMotion *motion,
+                        double progress, double now) const;
     void renderBar(render::Renderer &renderer, const Bar &bar, const BarMotion *motion,
                    double progress, double now) const;
     void renderDesk(render::Renderer &renderer, const Desk &desk, const base::RectF &rect,
                     double scale, render::Texture *preview, float opacity) const;
     void renderNewDesk(render::Renderer &renderer, const base::RectF &rect, bool highlighted,
                        bool pressed, float opacity) const;
-    void updatePreview(render::Renderer &renderer, const Bar &bar, int desk, double now) const;
+    void updatePreview(render::Renderer &renderer, const Bar &bar, int desk) const;
+    uint64_t previewSignature(const Bar &bar, uintptr_t deskId) const;
+    uint64_t backdropBlurOwner(const Bar &bar) const;
 
     const OverviewNode *m_overview = nullptr;
     bool m_darkMode = false;
@@ -328,7 +340,7 @@ private:
     std::vector<const Node *> m_backdrop;
     std::vector<DeskContent> m_desks;
     mutable std::map<std::pair<std::string, uintptr_t>, Preview> m_previews;
-    mutable int m_previewsLeft = 0;
+    mutable std::map<std::string, uint64_t> m_backdropBlurOwners;
     mutable OverviewChromeCache m_chromeCache;
 };
 
