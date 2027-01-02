@@ -98,6 +98,8 @@ struct ColorDescription {
     }
 
     bool isSrgb() const;
+    bool isHdr() const;
+    bool sameBaseEncoding(const ColorDescription &other) const;
     bool effectivelyEquals(const ColorDescription &other) const;
 
     friend bool operator==(const ColorDescription &, const ColorDescription &) = default;

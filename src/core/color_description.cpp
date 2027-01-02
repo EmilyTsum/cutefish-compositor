@@ -251,6 +251,20 @@ bool ColorDescription::isSrgb() const
     return effectivelyEquals(srgb());
 }
 
+bool ColorDescription::isHdr() const
+{
+    return transferFunction == TransferFunction::St2084Pq
+            || transferFunction == TransferFunction::Hlg
+            || (transferFunction == TransferFunction::Linear
+                && maxLuminance > referenceLuminance);
+}
+
+bool ColorDescription::sameBaseEncoding(const ColorDescription &other) const
+{
+    return primaries.nearlyEquals(other.primaries, 1e-4f) && transferFunctionsEqual(*this, other)
+            && std::abs(referenceLuminance - other.referenceLuminance) < 1e-3f;
+}
+
 bool ColorDescription::effectivelyEquals(const ColorDescription &other) const
 {
     return primaries.nearlyEquals(other.primaries, 1e-4f) && transferFunctionsEqual(*this, other)

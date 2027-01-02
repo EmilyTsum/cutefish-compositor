@@ -763,6 +763,11 @@ TEST(OverviewNode, DeskBarPreviewRegeneratesWhenOutputColorDescriptionChanges)
     // Same HDR encoding stays cached.
     paintWithColor(hdr);
     EXPECT_EQ(2, renderer.renders);
+    // SDR-only desk preview does not churn when only HDR maxLuminance ramps.
+    auto hdrRamped = hdr;
+    hdrRamped.maxLuminance = 320.0f;
+    paintWithColor(hdrRamped);
+    EXPECT_EQ(2, renderer.renders);
     // Returning to SDR regenerates again.
     paintWithColor(sdr);
     EXPECT_EQ(3, renderer.renders);

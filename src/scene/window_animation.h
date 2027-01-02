@@ -243,6 +243,7 @@ private:
                           base::Rect *repaint) const;
     bool hasBackgroundBlurs() const;
     bool readsBackgroundBlurs() const;
+    bool hasHdrSurface() const;
     bool drawsDirectly(bool contentChanged) const;
     bool hasOpaqueSurface() const;
     bool settled() const;

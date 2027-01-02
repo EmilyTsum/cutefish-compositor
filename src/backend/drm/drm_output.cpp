@@ -30,6 +30,7 @@
 #include "backend/drm/drm_multi_device_planner.h"
 #include "backend/drm/drm_selection.h"
 #include "base/auto_reset.h"
+#include "base/event_loop.h"
 #include "base/strings.h"
 #include "backend/session/session.h"
 #include "core/logging.h"
@@ -548,78 +549,106 @@ void DrmOutput::initEdrSysfsMonitoring()
         return;
 
     std::error_code ec;
-    const std::string suffix = "-" + m_config.name;
-    const std::filesystem::path drmDir("/sys/class/drm");
-    if (std::filesystem::is_directory(drmDir, ec)) {
-        for (const auto &entry : std::filesystem::directory_iterator(drmDir, ec)) {
-            const std::string name = entry.path().filename().string();
-            if (!name.starts_with("card") || !name.ends_with(suffix))
-                continue;
-            const auto candidate = entry.path() / "fp16_headroom_milli";
-            if (!std::filesystem::exists(candidate, ec))
-                continue;
+    const std::string cardName =
+            std::filesystem::path(m_backend->devicePath()).filename().string();
+    const std::filesystem::path connectorDir = cardName.empty()
+            ? std::filesystem::path()
+            : std::filesystem::path("/sys/class/drm") / (cardName + "-" + m_config.name);
+
+    if (!connectorDir.empty()) {
+        const auto candidate = connectorDir / "fp16_headroom_milli";
+        if (std::filesystem::exists(candidate, ec)) {
             const int fd = ::open(candidate.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (fd >= 0) {
                 m_edrHeadroomFd = fd;
-                onEdrHeadroomEvent();
-                if (auto *loop = core::mainLoop()) {
-                    m_edrHeadroomWatch =
-                            loop->watch(m_edrHeadroomFd, EPOLLPRI | EPOLLERR,
-                                        [this](uint32_t) { onEdrHeadroomEvent(); });
+                m_edrHeadroomMilli = 0;
+                onEdrHeadroomEvent(0);
+                if (m_edrHeadroomFd >= 0) {
+                    if (auto *loop = core::mainLoop()) {
+                        m_edrHeadroomWatch =
+                                loop->watch(m_edrHeadroomFd, EPOLLPRI | EPOLLERR,
+                                            [this](uint32_t events) {
+                                                onEdrHeadroomEvent(events);
+                                            });
+                    }
+                    CF_INFO(cfDrm) << "Watching EDR headroom sysfs" << candidate.string()
+                                   << "for" << publicName();
                 }
-                CF_INFO(cfDrm) << "Watching EDR headroom sysfs" << candidate.string()
-                               << "for" << publicName();
-                break;
             }
         }
     }
 
-    if (m_config.name.starts_with("eDP-")) {
-        const std::filesystem::path blDir("/sys/class/backlight");
-        if (std::filesystem::is_directory(blDir, ec)) {
-            std::filesystem::path chosen;
-            for (const auto &entry : std::filesystem::directory_iterator(blDir, ec)) {
-                const auto brightness = entry.path() / "brightness";
-                const auto maxBrightness = entry.path() / "max_brightness";
-                if (!std::filesystem::exists(brightness, ec)
-                    || !std::filesystem::exists(maxBrightness, ec))
+    if (m_config.name.starts_with("eDP-") || m_config.name.starts_with("LVDS-")) {
+        const auto findBacklightIn = [&](const std::filesystem::path &root)
+                -> std::filesystem::path {
+            if (root.empty() || !std::filesystem::is_directory(root, ec))
+                return {};
+            if (std::filesystem::exists(root / "brightness", ec)
+                && std::filesystem::exists(root / "max_brightness", ec))
+                return root;
+            std::filesystem::path fallback;
+            for (const auto &entry : std::filesystem::directory_iterator(root, ec)) {
+                if (!entry.is_directory(ec))
                     continue;
-                if (entry.path().filename().string().find("apple") != std::string::npos) {
-                    chosen = entry.path();
-                    break;
-                }
-                if (chosen.empty())
-                    chosen = entry.path();
+                if (!std::filesystem::exists(entry.path() / "brightness", ec)
+                    || !std::filesystem::exists(entry.path() / "max_brightness", ec))
+                    continue;
+                if (entry.path().filename().string().find("apple") != std::string::npos)
+                    return entry.path();
+                if (fallback.empty())
+                    fallback = entry.path();
             }
-            if (!chosen.empty()) {
-                m_backlightBrightnessPath = (chosen / "brightness").string();
-                m_backlightMaxPath = (chosen / "max_brightness").string();
-                refreshBacklightLuminance(true);
-            }
+            return fallback;
+        };
+
+        std::filesystem::path chosen;
+        if (!connectorDir.empty()) {
+            chosen = findBacklightIn(connectorDir / "backlight");
+            if (chosen.empty())
+                chosen = findBacklightIn(connectorDir);
+            if (chosen.empty())
+                chosen = findBacklightIn(connectorDir / "device" / "backlight");
+        }
+        if (chosen.empty())
+            chosen = findBacklightIn("/sys/class/backlight");
+        if (!chosen.empty()) {
+            m_backlightBrightnessPath = (chosen / "brightness").string();
+            m_backlightMaxPath = (chosen / "max_brightness").string();
+            refreshBacklightLuminance(true);
         }
     }
 }
 
-void DrmOutput::onEdrHeadroomEvent()
+void DrmOutput::onEdrHeadroomEvent(uint32_t events)
 {
     if (m_edrHeadroomFd < 0)
         return;
-    if (::lseek(m_edrHeadroomFd, 0, SEEK_SET) < 0)
+    if ((events & EPOLLHUP) != 0) {
+        stopEdrSysfsMonitoring();
         return;
+    }
+    if (::lseek(m_edrHeadroomFd, 0, SEEK_SET) < 0) {
+        stopEdrSysfsMonitoring();
+        return;
+    }
     char buf[64] = {};
     const ssize_t n = ::read(m_edrHeadroomFd, buf, sizeof(buf) - 1);
-    if (n <= 0)
+    if (n <= 0) {
+        stopEdrSysfsMonitoring();
         return;
+    }
     buf[n] = '\0';
     char *end = nullptr;
     const long milli = std::strtol(buf, &end, 10);
     if (end == buf || milli <= 0)
         return;
-    const float nextHeadroom = std::max(1.0f, static_cast<float>(milli) / 1000.0f);
-    if (std::abs(nextHeadroom - m_hdrCapabilities.liveHeadroom) >= 0.001f) {
-        m_hdrCapabilities.liveHeadroom = nextHeadroom;
-        if (m_hdrState.active())
+    if (milli != m_edrHeadroomMilli) {
+        m_edrHeadroomMilli = milli;
+        m_hdrCapabilities.liveHeadroom = std::max(1.0f, static_cast<float>(milli) / 1000.0f);
+        if (m_hdrState.active()) {
+            m_forceFrame = true;
             scheduleFrame(Reason::Scene);
+        }
     }
     refreshBacklightLuminance(false);
 }
