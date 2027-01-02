@@ -13,6 +13,7 @@
 #include "fake_renderer.h"
 #include "scene/overview_node.h"
 #include "scene/scene.h"
+#include "scene/wallpaper_node.h"
 #include "scene/window_animation.h"
 #include "base/geometry.h"
 
@@ -991,25 +992,46 @@ TEST(OverviewNode, FullscreenDeskPreviewSkipsWallpaperBackdrop)
 {
     Fixture f;
     PreviewRenderer renderer;
+    auto *wallpaper = static_cast<scene::WallpaperNode *>(
+            f.container->addChild(std::make_unique<scene::WallpaperNode>()));
+    wallpaper->setGeometry(kViewport);
+    wallpaper->setColor(render::Color {0, 1, 1, 1});
     auto *deskBar = static_cast<DeskBar *>(
             f.container->addChild(std::make_unique<DeskBar>(f.node)));
     f.node->jumpTo(1);
     f.node->setItems({}, false);
     deskBar->setBars({bar({barDesk(1, 340), barDesk(2, 450)}, 560)});
-    deskBar->setContent({f.desktop}, {{1, {}, false}, {2, {}, true}});
 
-    renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
-    renderer.frameTime = double(f.now);
-    f.container->render(renderer);
+    const base::Rect desk1Rect(340, 20, 100, 60);
+    const base::Rect desk2Rect(450, 20, 100, 60);
+    const auto countFills = [&](const base::Rect &rect, float r, float g, float b) {
+        return int(std::count_if(renderer.calls.begin(), renderer.calls.end(),
+                                 [&](const auto &call) {
+                                     return call.kind == "fill" && call.rect == rect
+                                             && call.color.r == r && call.color.g == g
+                                             && call.color.b == b;
+                                 }));
+    };
 
-    // Desk 1 (normal) renders kBlack + f.desktop (blue fill); desk 2 (fullscreen) renders
-    // only kBlack and skips m_backdrop.
-    int blueFills = 0;
-    for (const auto &call : renderer.calls) {
-        if (call.kind == "fill" && call.color.b == 1.0f && call.color.r == 0.0f)
-            ++blueFills;
-    }
-    // OverviewNode draws f.desktop once in-place; Desk 1 draws f.desktop once in its preview;
-    // Desk 2 (fullscreen) must NOT draw f.desktop in its preview.
-    EXPECT_EQ(2, blueFills);
+    const auto paint = [&] {
+        renderer.calls.clear();
+        renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+    };
+
+    // Both normal desks render the WallpaperNode backdrop in their previews.
+    deskBar->setContent({wallpaper}, {{1, {}, false}, {2, {}, false}});
+    paint();
+    EXPECT_EQ(1, countFills(desk1Rect, 0.0f, 1.0f, 1.0f));
+    EXPECT_EQ(1, countFills(desk2Rect, 0.0f, 1.0f, 1.0f));
+
+    // Switching desk 2 to fullscreen skips m_backdrop for desk 2 and renders pure black instead.
+    deskBar->setContent({wallpaper}, {{1, {}, false}, {2, {}, true}});
+    deskBar->invalidatePreviews();
+    f.now += 16;
+    paint();
+    EXPECT_EQ(1, countFills(desk1Rect, 0.0f, 1.0f, 1.0f));
+    EXPECT_EQ(0, countFills(desk2Rect, 0.0f, 1.0f, 1.0f));
+    EXPECT_GE(countFills(desk2Rect, 0.0f, 0.0f, 0.0f), 1);
 }
