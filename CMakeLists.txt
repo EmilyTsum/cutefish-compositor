@@ -759,7 +759,7 @@ set(CUTEFISH_SHADER_NAMES
     color_vertex_shader color_fragment_shader
     texture_vertex_shader texture_fragment_shader crossfade_fragment_shader
     blur_fragment_shader blur_mask_fragment_shader glass_fragment_shader
-    external_fragment_shader external_extension
+    external_fragment_shader external_downsample_fragment_shader external_extension
     rounded_clip clipped_precision clipped_main)
 set(CUTEFISH_SHADER_FILES src/render/shaders/color_management.glsl)
 foreach(name IN LISTS CUTEFISH_SHADER_NAMES)
@@ -778,6 +778,7 @@ add_library(cutefish-render STATIC
     "${CUTEFISH_SHADER_HEADER}"
     src/render/egl_renderer.cpp
     src/render/egl_renderer_draw.cpp
+    src/render/external_downsample.h
     src/render/egl_renderer.h
     src/render/egl_context.cpp
     src/render/egl_context.h

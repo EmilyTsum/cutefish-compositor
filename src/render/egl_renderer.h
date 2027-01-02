@@ -222,6 +222,13 @@ private:
         float lastHasAlpha = -1;
         std::optional<core::ColorConversion> lastColor;
     };
+    struct ExternalDownsampleUniforms : TextureUniforms {
+        GLint stepX = -1;
+        GLint stepY = -1;
+        GLint gridSize = -1;
+        GLint uvMin = -1;
+        GLint uvMax = -1;
+    };
     struct CrossFadeUniforms {
         GLint fromTexture = -1;
         GLint toTexture = -1;
@@ -250,7 +257,8 @@ private:
     // The state every texture draw shares, then one draw of `count` vertices, indexed when
     // `indices` is set.
     void drawTextureTriangles(GlTexture *texture, const float *vertices, const float *texCoords,
-                              const uint16_t *indices, int count, float alpha);
+                              const uint16_t *indices, int count, float alpha,
+                              const TextureQuad *singleQuad = nullptr);
     void drawTextureQuads(GlTexture *texture, const TextureQuad *quads, size_t count,
                           float alpha);
     void applyRoundedClip(const GlProgram &program);
@@ -274,6 +282,7 @@ private:
     GlProgram m_textureProgram;
     GlProgram m_crossFadeProgram;
     GlProgram m_externalProgram;
+    GlProgram m_externalDownsampleProgram;
     // Reused by drawTextureGrid() from frame to frame.
     std::vector<float> m_gridVertices;
     std::vector<float> m_gridTexCoords;
@@ -285,6 +294,7 @@ private:
     TextureUniforms m_textureUniforms;
     CrossFadeUniforms m_crossFadeUniforms;
     TextureUniforms m_externalUniforms;
+    ExternalDownsampleUniforms m_externalDownsampleUniforms;
     RoundedShape m_outlineShape;
     double m_outlineWidth = 0;
     EglSwapState m_swapState;
