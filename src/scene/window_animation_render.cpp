@@ -220,6 +220,18 @@ bool WindowAnimation::renderSiblingsBelow(render::Renderer &renderer, size_t beg
     return true;
 }
 
+bool WindowAnimation::hasCurrentTexture(const render::Renderer &renderer,
+                                        const base::Rect &coverage) const
+{
+    const bool blurSuppressed =
+            renderer.suppressBackgroundBlur || presentedScaled() || m_presentedAt;
+    if (m_directBackdrop
+        || !textureReusable(coverage, outputViewport(renderer, *this), renderer.rasterScale())
+        || (m_textureBlurSuppressed != blurSuppressed && hasBackgroundBlurs()))
+        return false;
+    return !m_textureDamage.hasDamage(*this, coverage, renderer.rasterScale());
+}
+
 bool WindowAnimation::textureIsCurrent(render::Renderer &renderer, const base::Rect &coverage,
                                        base::Rect *repaint) const
 {
@@ -316,6 +328,13 @@ render::RoundedShape WindowAnimation::presentedBody(const Presentation &presenta
                                                     const base::RectF &bounds) const
 {
     const base::Rect original = m_textureBounds.isEmpty() ? absoluteGeometry() : m_textureBounds;
+    return presentedBody(presentation, original, bounds);
+}
+
+render::RoundedShape WindowAnimation::presentedBody(const Presentation &presentation,
+                                                    const base::Rect &original,
+                                                    const base::RectF &bounds) const
+{
     render::RoundedShape body = bodyShape(original, bounds);
     const double own = body.radius * std::min(body.radiusScale.width(), body.radiusScale.height());
     const double uniform = std::clamp(presentation.radius, double(0),
@@ -323,6 +342,143 @@ render::RoundedShape WindowAnimation::presentedBody(const Presentation &presenta
     body.radius = own + (uniform - own) * std::clamp(presentation.uniform, 0.0, 1.0);
     body.radiusScale = base::SizeF(1, 1);
     return body;
+}
+
+bool WindowAnimation::canRenderDirectPresented(const Presentation &presentation) const
+{
+    if (animating() || presentedScaled() || m_opacity < 1.0f || presentation.opacity < 1.0f)
+        return false;
+    if (absoluteGeometry().isEmpty() || presentation.bounds.isEmpty())
+        return false;
+    const bool reveal = isPresentedHidden();
+    const std::function<bool(const Node &)> supported = [&](const Node &node) {
+        for (const Node *child : node.children()) {
+            const auto *surface = dynamic_cast<const SurfaceNode *>(child);
+            if (!child->isVisible() && !(reveal && surface && surface->isHiddenWithWindow()))
+                continue;
+            if (surface) {
+                if (surface->hasSubsurfaceBlur() || surface->readsContentGlass()
+                    || surface->hasContentShape())
+                    return false;
+            } else if (!dynamic_cast<const WindowVisualNode *>(child)
+                       && !dynamic_cast<const ColorNode *>(child)
+                       && !dynamic_cast<const TextureNode *>(child)) {
+                if (child->paintsSubtree() || child->content() != Content::None)
+                    return false;
+            }
+            if (!supported(*child))
+                return false;
+        }
+        return true;
+    };
+    return supported(*this);
+}
+
+void WindowAnimation::drawDirectPresented(render::Renderer &renderer,
+                                          const Presentation &presentation) const
+{
+    const base::Rect original = absoluteGeometry();
+    const base::RectF &to = presentation.bounds;
+    if (original.isEmpty() || to.isEmpty())
+        return;
+    const double sx = to.width() / original.width();
+    const double sy = to.height() / original.height();
+    const bool downscaled = std::min(sx, sy) < 0.75;
+    const auto mapRect = [&](const base::RectF &rect) {
+        return base::RectF(to.x() + (rect.x() - original.x()) * sx,
+                           to.y() + (rect.y() - original.y()) * sy,
+                           rect.width() * sx, rect.height() * sy);
+    };
+    const bool reveal = isPresentedHidden();
+
+    renderer.pushRoundedClip(presentedBody(presentation, original, to));
+    const std::function<void(const Node &)> paintNode = [&](const Node &node) {
+        const auto &kids = node.children();
+        const size_t split = std::min(node.childrenBelowParent(), kids.size());
+        const auto recurse = [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                const Node *child = kids[i];
+                const auto *surface = dynamic_cast<const SurfaceNode *>(child);
+                if (!child->isVisible() && !(reveal && surface && surface->isHiddenWithWindow()))
+                    continue;
+                paintNode(*child);
+            }
+        };
+
+        if (const auto *visual = dynamic_cast<const WindowVisualNode *>(&node)) {
+            const WindowVisualState &state = visual->state();
+            const base::PointF origin(visual->absolutePosition());
+            const bool clip = state.clipContent && !state.shape.bounds.isEmpty();
+            if (clip) {
+                render::RoundedShape shape = state.shape;
+                shape.bounds = mapRect(shape.bounds.translated(origin));
+                shape.radiusScale = base::SizeF(shape.radiusScale.width() * sx,
+                                                shape.radiusScale.height() * sy);
+                renderer.pushRoundedClip(shape);
+            }
+            recurse(0, kids.size());
+            if (const float dim = visual->presentedDim(renderer); dim > 0) {
+                const base::RectF dimRect = mapRect(state.shape.bounds.translated(origin));
+                if (!dimRect.isEmpty() && renderer.drawsInto(dimRect.toEnclosingRect()))
+                    renderer.fillRectF(dimRect, {0, 0, 0, dim * renderer.opacityScale});
+            }
+            if (clip)
+                renderer.popRoundedClip();
+            return;
+        }
+
+        recurse(0, split);
+
+        if (const auto *surface = dynamic_cast<const SurfaceNode *>(&node)) {
+            const base::Rect absGeom = surface->absoluteGeometry();
+            if (surface->texture() && !absGeom.isEmpty()
+                && (!surface->isPromotedToOverlay() || renderer.capturing)) {
+                const base::RectF target = mapRect(base::RectF(absGeom));
+                if (renderer.drawsInto(target.toEnclosingRect())) {
+                    renderer.waitFence(surface->acquireFence());
+                    if (downscaled)
+                        renderer.enableTrilinearFiltering(surface->texture());
+                    const float alpha = surface->alpha() * renderer.opacityScale;
+                    if (surface->textureMapping().isIdentity()) {
+                        renderer.drawTextureF(surface->texture(), target, alpha);
+                    } else {
+                        renderer.drawTextureMappedRects(surface->texture(),
+                                                        {{target, surface->textureMapping()}},
+                                                        alpha);
+                    }
+                }
+            }
+        } else if (const auto *colorNode = dynamic_cast<const ColorNode *>(&node)) {
+            const base::Rect absGeom = colorNode->absoluteGeometry();
+            if (!absGeom.isEmpty()) {
+                const base::RectF target = mapRect(base::RectF(absGeom));
+                if (renderer.drawsInto(target.toEnclosingRect())) {
+                    render::Color color = colorNode->color();
+                    color.a *= renderer.opacityScale;
+                    renderer.fillRectF(target, color);
+                }
+            }
+        } else if (const auto *textureNode = dynamic_cast<const TextureNode *>(&node)) {
+            const base::Rect absGeom = textureNode->absoluteGeometry();
+            if (textureNode->texture() && !absGeom.isEmpty()) {
+                const base::RectF target = mapRect(base::RectF(absGeom));
+                if (renderer.drawsInto(target.toEnclosingRect())) {
+                    if (downscaled)
+                        renderer.enableTrilinearFiltering(textureNode->texture());
+                    renderer.drawTextureF(textureNode->texture(), target,
+                                          textureNode->alpha() * renderer.opacityScale);
+                }
+            }
+        }
+
+        recurse(split, kids.size());
+    };
+    paintNode(*this);
+    renderer.popRoundedClip();
+
+    Sample outlined {to, float(1 - std::clamp(presentation.uniform, 0.0, 1.0)), 1};
+    if (outlined.opacity > 0)
+        outline(renderer, m_visual, original, outlined);
 }
 
 void WindowAnimation::drawPresented(render::Renderer &renderer, const Sample &value) const
@@ -557,7 +713,20 @@ void WindowAnimation::render(render::Renderer &renderer) const
         render::PresentationSubmission *submission = renderer.presentationSubmission;
         const bool blurSuppressed =
                 renderer.suppressBackgroundBlur || presentedScaled() || m_presentedAt;
-        swapStashedTexture(blurSuppressed);
+        if (m_presentedAt && m_presentedAt->directIfUncached
+            && canRenderDirectPresented(*m_presentedAt)) {
+            const bool hadMain = m_texture != nullptr;
+            const bool hadMainBlurSuppressed = m_textureBlurSuppressed;
+            swapStashedTexture(blurSuppressed);
+            if (!hasCurrentTexture(renderer, coverage)) {
+                if (hadMain && !hadMainBlurSuppressed && hasBackgroundBlurs())
+                    swapStashedTexture(false);
+                drawDirectPresented(renderer, *m_presentedAt);
+                return;
+            }
+        } else {
+            swapStashedTexture(blurSuppressed);
+        }
         if (m_style == Style::None && settled() && !renderer.capturing && !children().empty()
             && !renderer.suppressBackgroundBlur) {
             m_texture.reset();

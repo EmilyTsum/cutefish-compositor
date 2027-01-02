@@ -98,9 +98,9 @@ public:
 
     void render(render::Renderer &renderer) const override;
 
-private:
     float presentedDim(const render::Renderer &renderer) const;
 
+private:
     WindowVisualState m_state;
     mutable float m_dimFrom = 0;
     mutable float m_dimPresented = 0;

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "render/gl_program.h"
 #include "render/gl_texture.h"
 #include "render/renderer.h"
 
@@ -103,6 +104,7 @@ private:
                                               const OutputRenderContext &context,
                                               const base::Size &size,
                                               const std::function<void()> &paint);
+    bool generateLinearMipmaps(GlTexture *target);
     int maxTextureSize();
 
     std::shared_ptr<EglContext> m_context;
@@ -113,6 +115,13 @@ private:
     Texture *m_targetTexture = nullptr;
     std::vector<BackdropSource> m_sources;
     std::vector<unsigned int> m_framebuffers;
+    GlProgram m_mipmapProgram;
+    bool m_mipmapProgramFailed = false;
+    int m_mipmapSourceUniform = -1;
+    int m_mipmapSrcSizeUniform = -1;
+    int m_mipmapDstSizeUniform = -1;
+    int m_mipmapHasAlphaUniform = -1;
+    unsigned int m_mipmapFramebuffer = 0;
 };
 
 } // namespace cutefish::render
