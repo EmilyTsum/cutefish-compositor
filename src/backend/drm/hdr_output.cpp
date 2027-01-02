@@ -213,8 +213,13 @@ core::ColorDescription hdrOutputDescription(const HdrOutputCapabilities &capabil
                                             bool active,
                                             const core::ColorDescription &sdrDescription)
 {
-    if (!active || (capabilities.edidHasHdrBlock && !capabilities.edidSupportsPq))
-        return sdrDescription;
+    if (!active || (capabilities.edidHasHdrBlock && !capabilities.edidSupportsPq)) {
+        // DCP consumes the FP16 primary plane as linear light even in SDR mode.
+        auto description = sdrDescription;
+        if (activeFormat == HdrPixelFormat::ExtendedLinearFp16 && capabilities.fp16LinearInPq)
+            description.transferFunction = core::TransferFunction::Linear;
+        return description;
+    }
     core::ColorDescription description = sdrDescription;
     description.primaries = core::ColorPrimaries::bt2020();
     description.namedPrimaries = core::NamedPrimaries::Bt2020;

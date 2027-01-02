@@ -5,6 +5,7 @@
 #include "render/backdrop_filter.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "render/damage.h"
@@ -226,7 +227,8 @@ BackdropFilter::Mask *BackdropFilter::mask(Renderer &renderer, const ui::Path &s
     return &m_masks.front();
 }
 
-void BackdropFilter::applyGlassMaterial(const GlProgram &program, const GlassParams &glass,
+void BackdropFilter::applyGlassMaterial(const Renderer &renderer, const GlProgram &program,
+                                        const GlassParams &glass,
                                         const base::Size &coverage, double scale)
 {
     const auto uniform = [&program](const char *name) {
@@ -253,7 +255,10 @@ void BackdropFilter::applyGlassMaterial(const GlProgram &program, const GlassPar
     // The shader derives the hairline widths from one logical pixel.
     glUniform2f(uniform("uRim"), std::clamp(glass.rim, 0.0f, 1.0f), std::max(1.0f, float(scale)));
     glUniform1f(uniform("uRimReflects"), glass.rimStyle == GlassRim::Reflection ? 1.0f : 0.0f);
-    glUniform4f(uniform("uTint"), glass.tintRed, glass.tintGreen, glass.tintBlue,
+    const auto conversion = core::ColorConversion::between(core::ColorDescription::srgb(),
+                                                           renderer.outputContext().colorDescription);
+    const auto tint = conversion.apply(glass.tintRed, glass.tintGreen, glass.tintBlue);
+    glUniform4f(uniform("uTint"), tint[0], tint[1], tint[2],
                 std::clamp(glass.tintAlpha, 0.0f, 1.0f));
 }
 
@@ -701,13 +706,20 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     if (!glass.enabled) {
         glUniform1i(program.uniform("uAuraCount"), 0);
         glUniform1f(program.uniform("uAuraSpread"), 0);
-        glUniform4f(program.uniform("uFillTint"), glass.fillTint[0], glass.fillTint[1], glass.fillTint[2],
-                    glass.fillTint[3]);
+        const auto conversion = core::ColorConversion::between(core::ColorDescription::srgb(),
+                                                               renderer.outputContext().colorDescription);
+        // The mask composites a premultiplied tint but takes a straight fill color.
+        const auto &tint = glass.fillTint;
+        const float a = tint[3];
+        const auto rgb = a > 1e-5f ? conversion.apply(tint[0] / a, tint[1] / a, tint[2] / a)
+                                   : std::array<float, 3>{};
+        glUniform4f(program.uniform("uFillTint"), rgb[0] * a, rgb[1] * a, rgb[2] * a, a);
         glUniform1f(program.uniform("uFillMode"), float(glass.fillMode));
-        glUniform4f(program.uniform("uFillColor"), glass.fillColor[0], glass.fillColor[1], glass.fillColor[2],
-                    glass.fillColor[3]);
+        const auto &fill = glass.fillColor;
+        const auto color = conversion.apply(fill[0], fill[1], fill[2]);
+        glUniform4f(program.uniform("uFillColor"), color[0], color[1], color[2], fill[3]);
     } else {
-        applyGlassMaterial(program, glass, coverage.size(), scale);
+        applyGlassMaterial(renderer, program, glass, coverage.size(), scale);
         glUniform2f(program.uniform("uBackdropSize"), reduced.width(), reduced.height());
         glUniform2f(program.uniform("uSampleLimit"), u, v);
     }
@@ -837,7 +849,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             clips = restoreClips.saved;
             if (glass.enabled) {
                 clips.push_back({item.rect, itemRadius});
-                applyGlassMaterial(program, item.glass && item.glass->enabled ? *item.glass : glass,
+                applyGlassMaterial(renderer, program, item.glass && item.glass->enabled ? *item.glass : glass,
                                    coverage.size(), scale);
             }
             applyRoundedClip(program);

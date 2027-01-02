@@ -191,7 +191,14 @@ TEST(HdrOutput, AdvertisesHdrHeadroomWhileKmsRemainsSdrIdle)
 
     // While idle (active == false), KMS/renderer stays in SDR mode.
     const auto idleKms = backend::hdrOutputDescription(caps, format, false, sdr);
-    EXPECT_EQ(idleKms, sdr);
+    auto linearSdr = sdr;
+    linearSdr.transferFunction = core::TransferFunction::Linear;
+    EXPECT_EQ(idleKms, linearSdr);
+    for (auto other : {backend::HdrPixelFormat::Pq10Bit, backend::HdrPixelFormat::Sdr})
+        EXPECT_EQ(backend::hdrOutputDescription(caps, other, false, sdr), sdr);
+    auto fallback = caps;
+    fallback.fp16LinearInPq = false;
+    EXPECT_EQ(backend::hdrOutputDescription(fallback, format, false, sdr), sdr);
 
     // Wayland output advertisement exposes EDR headroom so clients (e.g. Chromium)
     // detect HDR and commit HDR surfaces without a chicken-and-egg deadlock.
@@ -446,7 +453,9 @@ TEST(HdrOutput, EdidHdrBlockWithoutPqDisablesHdrWhileMissingBlockKeepsKmsFallbac
     caps.edidSupportsPq = false;
     EXPECT_FALSE(backend::isHdrCapable(caps, format));
     EXPECT_EQ(backend::advertisedHdrOutputDescription(caps, format, sdr), sdr);
-    EXPECT_EQ(backend::hdrOutputDescription(caps, format, true, sdr), sdr);
+    auto linearSdr = sdr;
+    linearSdr.transferFunction = core::TransferFunction::Linear;
+    EXPECT_EQ(backend::hdrOutputDescription(caps, format, true, sdr), linearSdr);
 
     // EDID HDR static metadata block present with PQ EOTF: allow HDR.
     caps.edidSupportsPq = true;
