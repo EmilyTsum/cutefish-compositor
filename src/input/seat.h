@@ -231,6 +231,8 @@ public:
     // Takes point `id` from the clients that have it. Each is sent a cancel,
     // which ends every point it had.
     void takeTouchPoint(int32_t id);
+    void recordTouchSerial(int32_t id, uint32_t serial);
+    bool isTouchSerial(int32_t id, uint32_t serial) const;
 
     base::PointF pointerLocation() const { return m_pointerLocation; }
 
@@ -295,6 +297,7 @@ private:
         base::PointF location;
         std::shared_ptr<compositor::Surface *> surface;
         uint64_t order = 0;
+        std::vector<uint32_t> serials;
     };
 
     std::map<int32_t, DeliveredTouch> m_touchPoints;

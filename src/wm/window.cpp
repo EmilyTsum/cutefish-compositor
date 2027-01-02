@@ -279,6 +279,11 @@ void Window::detachSurfaceNode()
     scene::Node *container = surfaceContainer(m_manager);
     if (!m_rootSurface || !m_node || !container)
         return;
+    // A closed PiP may keep its last buffer until the client destroys the role.
+    if (isPictureInPicture()) {
+        m_rootSurface->reparentNode(nullptr);
+        return;
+    }
     // Back in the container the position is an output coordinate again.
     m_rootSurface->reparentNode(container);
     m_rootSurface->setPosition(m_bounds.topLeft() + frameInsets().topLeft() + m_surfaceOrigin);
@@ -533,7 +538,7 @@ void Window::setModal(bool modal)
 
 bool Window::isAlwaysOnTop() const
 {
-    return m_alwaysOnTop || m_surfaceAlwaysOnTop;
+    return isPictureInPicture() || m_alwaysOnTop || m_surfaceAlwaysOnTop;
 }
 
 void Window::setAlwaysOnTop(bool alwaysOnTop)
@@ -686,6 +691,13 @@ Window *Window::minimizedPanel() const
     return nullptr;
 }
 
+void Window::notifyWorkAreaChanged()
+{
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowWorkAreaChanged(this);
+    });
+}
+
 void Window::notifyRestoreFinished()
 {
     forEachObserver(this, m_observers, [this](WindowObserver *observer) {
@@ -705,7 +717,7 @@ void Window::setTitle(const std::string &title)
 
 bool Window::skipTaskbar() const
 {
-    return isShellWindow() || isPopup()
+    return isShellWindow() || isPopup() || isPictureInPicture()
             || (rootSurface() && rootSurface()->skipTaskbar());
 }
 

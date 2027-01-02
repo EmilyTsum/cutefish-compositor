@@ -91,7 +91,7 @@ void WindowState::saveCurrentBoundsForRestore()
 
 bool WindowState::canSnap() const
 {
-    return m_window->isResizable()
+    return !m_window->isPictureInPicture() && m_window->isResizable()
             && canSnapSize(m_window->minimumOuterSize(),
                            m_window->manager()->workAreaFor(m_window));
 }
@@ -152,12 +152,15 @@ void WindowState::onEvent(const WMEvent &event)
     case WMEventType::WorkAreaChanged:
         if (!m_window->manager()->outputBounds().isEmpty())
             updateBoundsFromState(m_type);
+        m_window->notifyWorkAreaChanged();
         break;
     }
 }
 
 void WindowState::enterState(WindowStateType next)
 {
+    if (m_window->isPictureInPicture())
+        return;
     if (next == WindowStateType::Maximized && !m_window->isResizable())
         return;
     if (isSnappedStateType(next) && !canSnap())
@@ -358,6 +361,11 @@ void WindowState::setBoundsDirect(const base::Rect &bounds)
         const base::Size minimum = m_window->minimumOuterSize();
         adjusted.setWidth(std::max(adjusted.width(), minimum.width()));
         adjusted.setHeight(std::max(adjusted.height(), minimum.height()));
+    }
+    if (m_window->isPictureInPicture()) {
+        const auto area = m_window->manager()->workAreaFor(m_window, adjusted);
+        if (!area.isEmpty())
+            adjustBoundsToFit(area, &adjusted);
     }
     m_window->setBounds(adjusted);
 }

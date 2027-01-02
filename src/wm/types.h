@@ -14,6 +14,7 @@ namespace cutefish::wm {
 enum class WindowType {
     Normal,
     Popup,
+    PictureInPicture,
 };
 
 enum class WindowStateType {

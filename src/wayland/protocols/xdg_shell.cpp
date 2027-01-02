@@ -9,6 +9,7 @@
 
 #include <wayland-server-protocol.h>
 #include <xdg-shell-server-protocol.h>
+#include <xx-pip-v1-server-protocol.h>
 
 #include <signal.h>
 #include <unistd.h>
@@ -27,6 +28,7 @@
 #include "wayland/protocols/window_hints.h"
 #include "wayland/protocols/xdg_positioner.h"
 #include "wayland/protocols/wl_output.h"
+#include "wayland/protocols/wl_seat.h"
 #include "wayland/serial_tracker.h"
 #include "wayland/server_util.h"
 #include "wm/shell_surface.h"
@@ -180,6 +182,12 @@ struct WaylandXdgSurface {
         // before the shell surface tears down its window.
         shell->removeXdgSurface(resource);
         *token = nullptr;
+    }
+
+    bool hasRole() const
+    {
+        auto* root = shellSurface->rootSurface();
+        return hasRoleObject || !root || root->hasRole();
     }
 
     WaylandXdgShell* shell;
@@ -589,6 +597,177 @@ const struct xdg_toplevel_interface xdg_toplevel_implementation = {
     xdg_toplevel_unset_fullscreen, xdg_toplevel_set_minimized,
 };
 
+// xx_pip_v1 is a sibling of xdg_toplevel and xdg_popup. The factory may go
+// away immediately after get_pip, so only the xdg_surface owns the role state.
+struct WaylandPip {
+    explicit WaylandPip(WaylandXdgSurface* surface)
+        : token(surface->token)
+    {
+    }
+
+    ~WaylandPip()
+    {
+        if (WaylandXdgSurface* data = *token) {
+            data->shellSurface->setConfigureCallback({});
+            data->shellSurface->setCloseCallback({});
+            data->shellSurface->clearRole();
+            data->hasRoleObject = false;
+        }
+    }
+
+    std::shared_ptr<WaylandXdgSurface*> token;
+};
+
+ShellSurface* pipSurface(wl_resource* resource)
+{
+    auto* data = *getUserDataAs<WaylandPip>(resource)->token;
+    if (!data || data->shellSurface->isPipClosed() || !data->shellSurface->rootSurface())
+        return nullptr;
+    return data->shellSurface.get();
+}
+
+void pip_destroy(wl_client*, wl_resource* resource)
+{
+    wl_resource_destroy(resource);
+}
+
+void pip_set_app_id(wl_client*, wl_resource* resource, const char* appId)
+{
+    if (ShellSurface* surface = pipSurface(resource))
+        surface->setApplicationId(base::strings::sanitizedUtf8(appId));
+}
+
+void pip_set_origin(wl_client*, wl_resource* resource, wl_resource* origin)
+{
+    ShellSurface* surface = pipSurface(resource);
+    if (!surface)
+        return;
+    if (surface->rootSurface() == surfaceFromResource(origin)) {
+        wl_resource_post_error(resource, XX_PIP_V1_ERROR_INVALID_ORIGIN,
+                               "the PiP surface cannot be its own origin");
+        return;
+    }
+    surface->setPipOrigin(surfaceFromResource(origin));
+}
+
+void pip_set_origin_rect(wl_client*, wl_resource* resource, int32_t x, int32_t y,
+                         uint32_t width, uint32_t height)
+{
+    if (ShellSurface* surface = pipSurface(resource)) {
+        surface->setPipOriginRect(clientRect(x, y, std::min<uint32_t>(width, INT32_MAX),
+                                             std::min<uint32_t>(height, INT32_MAX)));
+    }
+}
+
+void startPipDrag(ShellSurface* surface, wl_resource* seatResource, uint32_t serial,
+                  ResizeEdge edge)
+{
+    WaylandSeat* binding = waylandSeatFromResource(seatResource);
+    if (!surface->window() || !binding || !binding->seat
+        || binding->seat != surface->manager()->seat())
+        return;
+    input::Seat* seat = binding->seat;
+    compositor::Surface* grab = seat->pointerGrabSurface();
+    const bool pointer = seat->dragSerial(grab, serial)
+            && surface->manager()->windowForSurface(grab) == surface->window();
+    if (!pointer) {
+        const auto point = seat->touchPointOn(surface->rootSurface());
+        if (!point || !seat->isTouchSerial(point->id, serial))
+            return;
+    }
+    if (edge == ResizeEdge::None)
+        surface->startMove(!pointer);
+    else
+        surface->startResize(edge, !pointer);
+}
+
+void pip_move(wl_client*, wl_resource* resource, wl_resource* seat, uint32_t serial)
+{
+    if (ShellSurface* surface = pipSurface(resource))
+        startPipDrag(surface, seat, serial, ResizeEdge::None);
+}
+
+void pip_resize(wl_client*, wl_resource* resource, wl_resource* seat, uint32_t serial,
+                uint32_t edges)
+{
+    ShellSurface* surface = pipSurface(resource);
+    if (!surface)
+        return;
+    // The experimental protocol uses the xdg_toplevel edge values.
+    const ResizeEdge edge = resizeEdgeFromXdg(edges);
+    if (edge == ResizeEdge::None) {
+        wl_resource_post_error(resource, XX_PIP_V1_ERROR_INVALID_RESIZE_EDGE,
+                               "invalid PiP resize edge");
+        return;
+    }
+    startPipDrag(surface, seat, serial, edge);
+}
+
+const struct xx_pip_v1_interface pip_implementation = {
+    pip_destroy, pip_set_app_id, pip_set_origin, pip_set_origin_rect, pip_move, pip_resize,
+};
+
+void pip_shell_get_pip(wl_client* client, wl_resource* resource, uint32_t id,
+                       wl_resource* xdgSurface)
+{
+    auto* data = getUserDataAs<WaylandXdgSurface>(xdgSurface);
+    ShellSurface* surface = data->shellSurface.get();
+    auto* root = surface->rootSurface();
+    if (data->hasRole()) {
+        wl_resource_post_error(resource, XX_PIP_SHELL_V1_ERROR_ROLE,
+                               "PiP requires a live surface without a role");
+        return;
+    }
+    if (root->hasAttachedOrCommittedBuffer()) {
+        wl_resource_post_error(resource, XX_PIP_SHELL_V1_ERROR_ALREADY_CONSTRUCTED,
+                               "the surface already has a buffer");
+        return;
+    }
+
+    wl_resource* pip = wl_resource_create(client, &xx_pip_v1_interface, 1, id);
+    if (!pip) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    data->hasRoleObject = true;
+    setImplementation(pip, &pip_implementation, std::make_unique<WaylandPip>(data));
+    surface->setPictureInPicture(
+        [xdgSurface] {
+            wl_resource_post_error(xdgSurface, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER,
+                                   "PiP buffer before the initial configure was acknowledged");
+        },
+        [pip] {
+            wl_resource_post_error(pip, XX_PIP_V1_ERROR_INVALID_SIZE,
+                                   "PiP exceeds the acknowledged bounds");
+        });
+    surface->setConfigureCallback(
+        [pip, xdgSurface, tracker = data->shell->serialTracker()](
+                const ShellSurface::ConfigureState& state) {
+            if (!state.bounds.isEmpty())
+                xx_pip_v1_send_configure_bounds(pip, state.bounds.width(), state.bounds.height());
+            xx_pip_v1_send_configure_size(pip, state.size.width(), state.size.height());
+            return sendSurfaceConfigure(xdgSurface, tracker);
+        });
+    surface->setCloseCallback([pip] {
+        xx_pip_v1_send_closed(pip);
+        wl_client_flush(wl_resource_get_client(pip));
+    });
+}
+
+const struct xx_pip_shell_v1_interface pip_shell_implementation = {
+    pip_destroy, pip_shell_get_pip,
+};
+
+void bindPipShell(wl_client* client, void*, uint32_t version, uint32_t id)
+{
+    wl_resource* resource = wl_resource_create(client, &xx_pip_shell_v1_interface, version, id);
+    if (!resource) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    setImplementation(resource, &pip_shell_implementation);
+}
+
 class WaylandPopup
 {
 public:
@@ -728,7 +907,7 @@ void xdg_surface_destroy(wl_client*, wl_resource* resource)
 void xdg_surface_get_toplevel(wl_client* client, wl_resource* xdgSurfaceResource, uint32_t id)
 {
     auto* surfaceData = getUserDataAs<WaylandXdgSurface>(xdgSurfaceResource);
-    if (surfaceData->shellSurface->hasRole()) {
+    if (surfaceData->hasRole()) {
         wl_resource_post_error(xdgSurfaceResource, XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED,
                                "surface has already been constructed");
         return;
@@ -751,7 +930,7 @@ void xdg_surface_get_popup(wl_client* client, wl_resource* resource, uint32_t id
                            wl_resource* parentResource, wl_resource* positionerResource)
 {
     auto* surfaceData = getUserDataAs<WaylandXdgSurface>(resource);
-    if (surfaceData->shellSurface->hasRole()) {
+    if (surfaceData->hasRole()) {
         wl_resource_post_error(resource, XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED,
                                "surface has already been constructed");
         return;
@@ -820,13 +999,16 @@ void xdg_surface_get_popup(wl_client* client, wl_resource* resource, uint32_t id
 void xdg_surface_set_window_geometry(wl_client*, wl_resource* resource, int32_t x, int32_t y,
                                      int32_t width, int32_t height)
 {
-    if (width < 0 || height < 0) {
+    ShellSurface* surface = getUserDataAs<WaylandXdgSurface>(resource)->shellSurface.get();
+    if (surface->isPipClosed())
+        return;
+    if (width < 0 || height < 0 || (surface->role() == ShellSurface::Role::PictureInPicture
+                                   && (width == 0 || height == 0))) {
         wl_resource_post_error(resource, XDG_SURFACE_ERROR_INVALID_SIZE,
-                               "window geometry must not have a negative size");
+                               "invalid window geometry size");
         return;
     }
-    getUserDataAs<WaylandXdgSurface>(resource)->shellSurface->setGeometry(
-        clientRect(x, y, width, height));
+    surface->setGeometry(clientRect(x, y, width, height));
 }
 
 void xdg_surface_ack_configure(wl_client*, wl_resource* resource, uint32_t serial)
@@ -998,6 +1180,11 @@ ParentlessPopupResult adoptParentlessPopup(wl_resource* popupResource, wm::Shell
         shellSurface->grab(client);
     shellSurface->configurePopup();
     return ParentlessPopupResult::Adopted;
+}
+
+wl_global* createPipShellGlobal(wl_display* display)
+{
+    return wl_global_create(display, &xx_pip_shell_v1_interface, 1, nullptr, &bindPipShell);
 }
 
 wl_global* createXdgShellGlobal(wl_display* display, WaylandXdgShell* shell)

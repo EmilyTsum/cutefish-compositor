@@ -17,6 +17,7 @@ class WindowObserver
 public:
     virtual ~WindowObserver() = default;
 
+    virtual void onWindowWorkAreaChanged(Window* window) { }
     virtual void onWindowBoundsChanged(Window* window, const base::Rect& oldBounds) { }
     virtual void onWindowFullscreenBarsChanged(Window* window) { }
     virtual void onWindowStateTypeChanged(Window* window, WindowStateType oldType) { }

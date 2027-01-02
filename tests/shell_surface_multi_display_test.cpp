@@ -263,3 +263,28 @@ TEST_F(MultiDisplayShellSurfaceTest, WindowsStayOnTheirDisplayWhenThePrimaryChan
     EXPECT_EQ(base::Rect(-900, 100, 400, 300), onPrimary->window()->bounds());
     EXPECT_EQ(base::Rect(100, 200, 200, 100), onSecondary->window()->bounds());
 }
+
+TEST_F(MultiDisplayShellSurfaceTest, PipPicksTheOutputContainingTheClippedLaunchRect)
+{
+    ShellSurface *origin = mapApp("video", {400, 200});
+    origin->window()->setBounds({700, 100, 400, 200});
+    ASSERT_EQ(kPrimary, manager.outputBoundsFor(origin->window()));
+    Recorder *recorder = nullptr;
+    ShellSurface *pip = makeShell(&recorder);
+    ASSERT_TRUE(pip->setPictureInPicture([] { ADD_FAILURE(); }, [] { ADD_FAILURE(); }));
+    pip->setPipOrigin(origin->rootSurface());
+    pip->setPipOriginRect({320, 50, 500, 100});
+    pip->rootSurface()->commit();
+    ASSERT_EQ(1u, recorder->serials.size());
+    EXPECT_EQ(kSecondaryWorkArea.size(), recorder->last().bounds);
+    // The origin can disappear while the client is preparing its first frame.
+    takeSurface(origin->rootSurface()).reset();
+    ASSERT_TRUE(pip->acknowledgeConfigure(recorder->serials.back()));
+    attach(pip->rootSurface(), {240, 135});
+    pip->rootSurface()->commit();
+    ASSERT_NE(nullptr, pip->window());
+    EXPECT_EQ(base::Rect(1544, 449, 240, 135), pip->window()->bounds());
+    pip->window()->setBounds({100, 100, 240, 135});
+    ASSERT_EQ(2u, recorder->serials.size());
+    EXPECT_EQ(kPrimaryWorkArea.size(), recorder->last().bounds);
+}

@@ -81,6 +81,8 @@ ShellSurface::~ShellSurface()
 {
     // Tells callers still on the stack below a client callback not to touch this object.
     *m_self = nullptr;
+    if (m_pip && m_surface)
+        m_surface->setBufferAccessError({});
     stopAwaitingContent();
     unmapChildPopups();
 
@@ -143,6 +145,48 @@ bool ShellSurface::setToplevel()
     return true;
 }
 
+bool ShellSurface::setPictureInPicture(std::function<void()> unconfigured,
+                                      std::function<void()> invalidSize)
+{
+    if (!m_surface || m_surface->hasRole() || hasRole())
+        return false;
+    m_role = Role::PictureInPicture;
+    m_surface->setHasRole(true);
+    m_pip = std::make_unique<PipState>();
+    m_pip->unconfigured = std::move(unconfigured);
+    m_pip->invalidSize = std::move(invalidSize);
+    m_surface->setBufferAccessError(m_pip->unconfigured);
+    return true;
+}
+
+void ShellSurface::setPipOrigin(compositor::Surface *origin)
+{
+    m_pip->pendingOrigin.surface = origin->lifetimeToken();
+}
+
+void ShellSurface::setPipOriginRect(const base::Rect &rect)
+{
+    m_pip->pendingOrigin.rect = rect;
+}
+
+base::Rect ShellSurface::pipOutput(const PipOrigin &origin) const
+{
+    // A launch hint, never a transient relationship. A video can straddle displays.
+    compositor::Surface *surface = origin.surface ? *origin.surface : nullptr;
+    if (Window *owner = m_manager->windowForSurface(surface)) {
+        base::Rect rect = origin.rect.intersected(base::Rect(base::Point(), surface->contentSize()));
+        if (!rect.isEmpty() && surface->node()) {
+            const auto center = surface->node()->absolutePosition() + rect.center();
+            for (const auto &output : m_manager->outputAreas()) {
+                if (output.bounds.contains(center))
+                    return output.bounds;
+            }
+        }
+        return m_manager->outputBoundsFor(owner);
+    }
+    return m_manager->outputForNewWindow();
+}
+
 void ShellSurface::clearRole()
 {
     if (m_role == Role::None)
@@ -162,6 +206,13 @@ void ShellSurface::clearRole()
         detachTransientRelationships();
     }
 
+    if (m_pip) {
+        if (m_surface)
+            m_surface->setBufferAccessError({});
+        m_applicationId.clear();
+        m_geometry = m_pendingGeometry = {};
+        m_pip.reset();
+    }
     m_role = Role::None;
     if (m_surface)
         m_surface->setHasRole(false);
@@ -187,6 +238,8 @@ Window *ShellSurface::ownerWindow() const
 
 bool ShellSurface::acknowledgeConfigure(uint32_t serial)
 {
+    if (isPipClosed())
+        return true;
     const auto match = std::find_if(m_pendingConfigs.begin(), m_pendingConfigs.end(),
                                     [serial](const Config &config) {
                                         return config.serial == serial;
@@ -194,6 +247,9 @@ bool ShellSurface::acknowledgeConfigure(uint32_t serial)
     // Never sent, or already superseded by a later acknowledgement.
     if (match == m_pendingConfigs.end())
         return false;
+
+    if (m_pip && m_surface)
+        m_surface->setBufferAccessError({});
 
     // The surface origin and the resize direction move at the next commit, not here.
     while (!m_pendingConfigs.empty()) {
@@ -422,8 +478,15 @@ bool ShellSurface::startResize(ResizeEdge edge, bool byTouch)
 
 void ShellSurface::close()
 {
-    if (!m_closeCallback)
+    if (!m_closeCallback || isPipClosed())
         return;
+    if (m_pip) {
+        m_pip->closed = true;
+        if (m_window)
+            unmapToplevel();
+        if (m_surface)
+            m_surface->setBufferAccessError({});
+    }
     // Running the callback can destroy this object; the local copy keeps the callable alive.
     const CloseCallback callback = m_closeCallback;
     callback();
@@ -470,7 +533,7 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
         }
         return;
     }
-    if (m_role == Role::None)
+    if (m_role == Role::None || isPipClosed())
         return;
 
     if (!m_committed)
@@ -500,12 +563,32 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
         return;
     }
 
+    if (m_pip && hasContents) {
+        // Validate against the configure acknowledged by this commit, even
+        // when a later configure is already in flight.
+        if (!m_initialConfigureSent || !committed.acknowledgedConfigure) {
+            m_pip->unconfigured();
+            return;
+        }
+        const auto bounds = committed.acknowledgedConfigure->bounds;
+        const auto exceeds = [bounds](base::Size size) {
+            return size.width() > bounds.width() || size.height() > bounds.height();
+        };
+        if (!bounds.isEmpty() && (exceeds(visibleBounds().size()) || exceeds(surface->contentSize()))) {
+            m_pip->invalidSize();
+            return;
+        }
+    }
+
     if (!m_window) {
         if (!hasContents) {
             // xdg-shell: the first commit has no buffer and asks for the initial configure.
             if (!m_initialConfigureSent) {
                 m_initialConfigureSent = true;
-                m_initialOutput = isPositionManaged() ? m_manager->outputForNewWindow() : base::Rect();
+                if (m_pip)
+                    m_initialOutput = pipOutput(committed.pipOrigin);
+                else
+                    m_initialOutput = isPositionManaged() ? m_manager->outputForNewWindow() : base::Rect();
                 configure();
             }
             return;
@@ -595,6 +678,20 @@ void ShellSurface::stopAwaitingContent()
     m_contentAwaitTimer.stop();
 }
 
+void ShellSurface::onWindowWorkAreaChanged(Window *window)
+{
+    if (window == m_window && m_pip)
+        updatePipBounds();
+}
+
+void ShellSurface::updatePipBounds()
+{
+    const auto &last = m_pendingConfigs.empty() ? m_acknowledgedConfigure
+                                                : m_pendingConfigs.back().state;
+    if (last && last->bounds != configureBounds())
+        configure();
+}
+
 void ShellSurface::onWindowBoundsChanged(Window *window, const base::Rect &)
 {
     if (window != m_window)
@@ -617,6 +714,8 @@ void ShellSurface::onWindowBoundsChanged(Window *window, const base::Rect &)
         m_originOffset -= delta;
         m_pendingOriginOffsetAccumulator += delta;
         configure();
+    } else if (m_pip) {
+        updatePipBounds();
     }
 
     updateFromWindowGeometry();
@@ -678,7 +777,7 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
 
 void ShellSurface::onWindowActivationChanged(Window *window, bool)
 {
-    if (window != m_window)
+    if (window != m_window || m_pip)
         return;
     configure();
 }
@@ -706,7 +805,7 @@ void ShellSurface::configure()
         m_scopedConfigure->setNeedsConfigure();
         return;
     }
-    if (!m_configureCallback)
+    if (!m_configureCallback || isPipClosed())
         return;
 
     const base::Point originOffset = m_pendingOriginOffsetAccumulator;
@@ -761,7 +860,7 @@ void ShellSurface::configure()
 
 std::function<void()> ShellSurface::onSurfaceCommitRequested(compositor::Surface *surface)
 {
-    if (surface != m_surface || m_role == Role::None)
+    if (surface != m_surface || m_role == Role::None || isPipClosed())
         return {};
     CommittedState state {
         .geometry = m_pendingGeometry,
@@ -771,6 +870,7 @@ std::function<void()> ShellSurface::onSurfaceCommitRequested(compositor::Surface
         .resizeEdge = m_pendingResizeEdge,
         .acknowledgedConfigure = m_acknowledgedConfigure,
         .decorationRemoval = std::exchange(m_decorationRemovalPending, false),
+        .pipOrigin = m_pip ? m_pip->pendingOrigin : PipOrigin(),
         .popupBounds = std::exchange(m_pendingPopupBounds, std::nullopt),
     };
     // The surface drops this when the observer goes away.
@@ -796,6 +896,8 @@ void ShellSurface::mapToplevel()
 {
     const base::Rect visible = visibleBounds();
     WindowInit init;
+    if (m_pip)
+        init.type = WindowType::PictureInPicture;
     init.requestedSize = visible.size();
     init.title = m_title;
     init.applicationId = m_applicationId;
@@ -806,7 +908,7 @@ void ShellSurface::mapToplevel()
     init.transientParent = m_transientParentShell ? m_transientParentShell->window() : nullptr;
     init.positionManaged = isPositionManaged();
     init.modal = m_modal;
-    init.output = isPositionManaged() ? m_initialOutput : base::Rect();
+    init.output = (isPositionManaged() || m_pip) ? m_initialOutput : base::Rect();
     m_window = m_manager->createWindow(m_surface, init);
     if (!m_fullscreenOutputName.empty())
         m_manager->setWindowOutput(m_window, m_fullscreenOutputName);
@@ -854,9 +956,12 @@ void ShellSurface::mapToplevel()
 
     if (m_window->role() == WindowRole::Capture || m_window->role() == WindowRole::Picker)
         m_manager->setKeyboardGrab(m_window);
-    else if (!m_window->state()->isMinimized())
+    else if (!m_pip && !m_window->state()->isMinimized())
         m_manager->activation()->activateForClient(m_window);
     m_configuredContentBounds = m_window->contentBounds();
+    // The output may have changed between the initial configure and the first frame.
+    if (m_pip)
+        updatePipBounds();
     updateChildPopupPositions();
 
     CF_DEBUG(cfCompositor) << "xdg toplevel mapped:" << m_applicationId << m_title
@@ -880,6 +985,14 @@ void ShellSurface::unmapToplevel()
 
 void ShellSurface::resetConfigureState()
 {
+    if (m_pip) {
+        m_applicationId.clear();
+        m_geometry = m_pendingGeometry = {};
+        m_initialOutput = {};
+        m_pip->pendingOrigin = {};
+        if (m_surface && !m_pip->closed)
+            m_surface->setBufferAccessError(m_pip->unconfigured);
+    }
     m_pendingConfigs.clear();
     m_acknowledgedConfigure.reset();
     m_boundsTransitionTarget.reset();

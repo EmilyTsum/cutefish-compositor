@@ -178,7 +178,9 @@ void ShellSurface::updateWindowBoundsFromClient()
         // A client may not grow past the work area, whatever its minimum size.
         const base::Rect workArea =
                 m_window->isPopup() ? base::Rect() : m_manager->workAreaFor(m_window, bounds);
-        if (!workArea.isEmpty())
+        if (m_pip && !workArea.isEmpty())
+            adjustBoundsToFit(workArea, &bounds);
+        else if (!workArea.isEmpty())
             adjustBoundsSmallerThan(workArea.size(), &bounds);
     }
     if (placing) {
@@ -225,6 +227,8 @@ base::Size ShellSurface::configureBounds() const
     // A client clamping its size to the bounds would lift the desktop off the dock's strip.
     if (m_manager->shellMetadata(m_surface) || (m_window && m_window->isShellWindow()))
         return base::Size(0, 0);
+    if (m_pip && !m_window)
+        return m_manager->workAreaForOutput(m_initialOutput).size();
     const Insets insets = normalFrameInsets();
     base::Rect workArea = m_window ? m_manager->workAreaFor(m_window)
                               : m_manager->placementWorkAreaForOutput(m_initialOutput);

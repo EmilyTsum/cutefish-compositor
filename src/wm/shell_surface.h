@@ -39,6 +39,7 @@ public:
     enum class Role {
         None,
         Toplevel,
+        PictureInPicture,
         Popup,
     };
 
@@ -97,6 +98,10 @@ public:
 
     // Returns false if a role has already been assigned.
     bool setToplevel();
+    bool setPictureInPicture(std::function<void()> unconfigured, std::function<void()> invalidSize);
+    void setPipOrigin(compositor::Surface *origin);
+    void setPipOriginRect(const base::Rect &rect);
+    bool isPipClosed() const { return m_pip && m_pip->closed; }
     // `bounds` is relative to `parent`'s window geometry.
     bool setPopup(ShellSurface *parent, const base::Rect &bounds);
 
@@ -197,6 +202,7 @@ public:
     void onSurfaceCommit(compositor::Surface *surface) override;
     std::function<void()> onSurfaceCommitRequested(compositor::Surface *surface) override;
 
+    void onWindowWorkAreaChanged(Window *window) override;
     void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
     void onWindowStateTypeChanged(Window *window, WindowStateType oldType) override;
     void onWindowActivationChanged(Window *window, bool active) override;
@@ -234,6 +240,18 @@ private:
         std::optional<base::Rect> popupBounds;
     };
 
+    struct PipOrigin {
+        std::shared_ptr<compositor::Surface *> surface;
+        base::Rect rect;
+    };
+
+    struct PipState {
+        std::function<void()> unconfigured;
+        std::function<void()> invalidSize;
+        PipOrigin pendingOrigin;
+        bool closed = false;
+    };
+
     // Taken when the client commits and installed when that commit applies, which may be later.
     struct CommittedState {
         base::Rect geometry;
@@ -243,10 +261,13 @@ private:
         ResizeEdge resizeEdge = ResizeEdge::None;
         std::optional<ConfigureState> acknowledgedConfigure;
         bool decorationRemoval = false;
+        PipOrigin pipOrigin;
         std::optional<base::Rect> popupBounds;
     };
 
     void configure();
+    base::Rect pipOutput(const PipOrigin &origin) const;
+    void updatePipBounds();
     void markBoundsContentReady();
     void awaitSizeChoice();
     void finishAwaitingContent();
@@ -290,6 +311,7 @@ private:
     compositor::Surface *m_surface = nullptr;
     Window *m_window = nullptr;
     Role m_role = Role::None;
+    std::unique_ptr<PipState> m_pip;
 
     ConfigureCallback m_configureCallback;
     PopupConfigureCallback m_popupConfigureCallback;

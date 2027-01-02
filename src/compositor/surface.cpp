@@ -254,8 +254,20 @@ Surface::~Surface()
 
 void Surface::attach(const std::shared_ptr<Buffer> &buffer, const base::Point &offset)
 {
+    if (buffer && m_bufferAccessError) {
+        m_bufferAccessError();
+        return;
+    }
     m_pending.buffer = BufferAttachment {buffer, buffer ? buffer->size() : kNoSize};
     m_pending.basicState.offset = offset;
+}
+
+bool Surface::hasAttachedOrCommittedBuffer() const
+{
+    return hasContents() || hasPendingAttachedBuffer()
+            || (m_cached.buffer && !m_cached.buffer->size.isEmpty())
+            || std::any_of(m_heldCommits.begin(), m_heldCommits.end(),
+                           [](const auto &commit) { return commit->attachedBuffer; });
 }
 
 bool Surface::hasPendingAttachedBuffer() const
@@ -285,11 +297,19 @@ void Surface::setBufferRelease(std::shared_ptr<BufferRelease> release)
 
 void Surface::damage(const base::Rect &rect)
 {
+    if (m_bufferAccessError) {
+        m_bufferAccessError();
+        return;
+    }
     m_pending.damage += clampDamage(rect);
 }
 
 void Surface::damageBuffer(const base::Rect &rect)
 {
+    if (m_bufferAccessError) {
+        m_bufferAccessError();
+        return;
+    }
     m_pending.bufferDamage += clampDamage(rect);
 }
 

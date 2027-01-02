@@ -297,13 +297,14 @@ bool DesksController::belongsToActiveDesk(const Window *window) const
 
 bool DesksController::isVisibleOnAllDesks(const Window *window) const
 {
-    return window && m_visibleOnAllDesks.count(transientRoot(window));
+    const Window *root = transientRoot(window);
+    return root && (root->isPictureInPicture() || m_visibleOnAllDesks.count(root));
 }
 
 void DesksController::setVisibleOnAllDesks(Window *window, bool visibleOnAllDesks)
 {
     Window *root = transientRoot(window);
-    if (!root || isVisibleOnAllDesks(root) == visibleOnAllDesks)
+    if (!root || root->isPictureInPicture() || isVisibleOnAllDesks(root) == visibleOnAllDesks)
         return;
     if (visibleOnAllDesks) {
         if (!deskOf(root))
