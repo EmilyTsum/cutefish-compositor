@@ -198,6 +198,8 @@ public:
     };
     std::optional<WindowCorners> windowCorners;
     bool capturing = false;
+    // Only for downscaled, directly presented surfaces without external mipmaps.
+    bool downsampleExternal = false;
     // When set, overrides the texture's own colorDescription for drawTexture* calls.
     std::optional<core::ColorDescription> sourceColorDescription;
 

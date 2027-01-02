@@ -48,6 +48,7 @@ EglRenderer::~EglRenderer()
     m_colorProgram.reset();
     m_textureProgram.reset();
     m_crossFadeProgram.reset();
+    m_externalDownsampleProgram.reset();
     m_externalProgram.reset();
 }
 
@@ -122,6 +123,12 @@ bool EglRenderer::initPrograms(const char *fragmentOverride, const char *externa
     m_textureProgram = std::move(texture);
     m_crossFadeProgram = std::move(crossFade);
     m_externalProgram = std::move(external);
+    m_externalDownsampleProgram.reset();
+    if (m_externalProgram) {
+        const auto fragment = clippedFragment(shaders::external_downsample_fragment_shader,
+                                              shaders::external_extension);
+        m_externalDownsampleProgram = GlProgram::create(shaders::texture_vertex_shader, fragment.c_str());
+    }
     // A deleted program's name can come back on a new one.
     m_clipUniforms.clear();
     m_colorUniform = m_colorProgram.uniform("uColor");
@@ -141,6 +148,16 @@ bool EglRenderer::initPrograms(const char *fragmentOverride, const char *externa
     glUniform1i(m_crossFadeUniforms.toTexture, 1);
     if (m_externalProgram)
         resolveTextureUniforms(m_externalUniforms, m_externalProgram);
+    if (m_externalDownsampleProgram) {
+        auto &u = m_externalDownsampleUniforms;
+        const auto &program = m_externalDownsampleProgram;
+        resolveTextureUniforms(u, program);
+        u.stepX = program.uniform("uTexStepX");
+        u.stepY = program.uniform("uTexStepY");
+        u.gridSize = program.uniform("uGridSize");
+        u.uvMin = program.uniform("uUvMin");
+        u.uvMax = program.uniform("uUvMax");
+    }
     return true;
 }
 

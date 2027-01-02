@@ -101,6 +101,7 @@ public:
         , m_backdropScope(std::exchange(renderer.backdropScope, 0))
         , m_paintClip(std::exchange(renderer.paintClip, std::nullopt))
         , m_sourceColorDescription(std::exchange(renderer.sourceColorDescription, std::nullopt))
+        , m_downsampleExternal(std::exchange(renderer.downsampleExternal, false))
     {
         renderer.presentationSubmission = nullptr;
     }
@@ -114,6 +115,7 @@ public:
         m_renderer.backdropScope = m_backdropScope;
         m_renderer.paintClip = m_paintClip;
         m_renderer.sourceColorDescription = m_sourceColorDescription;
+        m_renderer.downsampleExternal = m_downsampleExternal;
     }
 
     RendererState(const RendererState &) = delete;
@@ -128,6 +130,7 @@ private:
     uint64_t m_backdropScope;
     std::optional<base::Rect> m_paintClip;
     std::optional<core::ColorDescription> m_sourceColorDescription;
+    bool m_downsampleExternal;
 };
 
 std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, const base::Size &size,

@@ -522,7 +522,15 @@ void WindowAnimation::drawDirectPresented(render::Renderer &renderer,
 
         recurse(split, kids.size());
     };
-    paintNode(*this);
+    {
+        struct RestoreDownsampling {
+            render::Renderer &renderer;
+            bool previous;
+            ~RestoreDownsampling() { renderer.downsampleExternal = previous; }
+        } restore {renderer, renderer.downsampleExternal};
+        renderer.downsampleExternal = downscaled;
+        paintNode(*this);
+    }
     renderer.popRoundedClip();
 
     Sample outlined {to, float(1 - std::clamp(presentation.uniform, 0.0, 1.0)), 1};

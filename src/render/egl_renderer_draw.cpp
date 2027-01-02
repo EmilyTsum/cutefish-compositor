@@ -14,6 +14,7 @@
 #include <limits>
 
 #include "base/transform.h"
+#include "render/external_downsample.h"
 
 namespace cutefish::render {
 
@@ -356,6 +357,13 @@ void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<Map
     auto *glTexture = dynamic_cast<GlTexture *>(texture);
     if (!m_current || !glTexture)
         return;
+    // Pixel alignment can expand UVs past the crop. Keep the original
+    // corners and issue each filtered crop with its own sampling bounds.
+    if (downsampleExternal && glTexture->target() == GL_TEXTURE_EXTERNAL_OES) {
+        for (const MappedRect &rect : rects)
+            drawTextureMappedF(texture, rect.target, alpha, rect.mapping);
+        return;
+    }
     constexpr size_t kBatch = 16;
     TextureQuad quads[kBatch];
     size_t count = 0;
@@ -532,19 +540,38 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
             texCoords[filled++] = quads[q].texCoords[index * 2 + 1];
         }
     }
-    drawTextureTriangles(glTexture, vertices, texCoords, nullptr, filled / 2, alpha);
+    drawTextureTriangles(glTexture, vertices, texCoords, nullptr, filled / 2, alpha,
+                         count == 1 ? quads : nullptr);
 }
 
 void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertices, const float *texCoords,
-                                       const uint16_t *indices, int count, float alpha)
+                                       const uint16_t *indices, int count, float alpha,
+                                       const TextureQuad *singleQuad)
 {
     const bool external = glTexture->target() == GL_TEXTURE_EXTERNAL_OES;
     if (external && !m_externalProgram)
         return;
 
-    const GlProgram &program = external ? m_externalProgram : m_textureProgram;
-    TextureUniforms &uniforms = external ? m_externalUniforms : m_textureUniforms;
+    ExternalDownsample filter;
+    if (external && downsampleExternal && singleQuad && m_externalDownsampleProgram) {
+        const auto viewport = m_pass.viewport();
+        const auto size = glTexture->size();
+        filter = externalDownsample(singleQuad->vertices, singleQuad->texCoords,
+                                    viewport.width(), viewport.height(), size.width(), size.height());
+    }
+    const GlProgram &program = filter.gridSize ? m_externalDownsampleProgram
+                                              : external ? m_externalProgram : m_textureProgram;
+    TextureUniforms &uniforms = filter.gridSize ? m_externalDownsampleUniforms
+                                               : external ? m_externalUniforms : m_textureUniforms;
     glUseProgram(program);
+    if (filter.gridSize) {
+        const auto &u = m_externalDownsampleUniforms;
+        glUniform2fv(u.stepX, 1, filter.stepX.data());
+        glUniform2fv(u.stepY, 1, filter.stepY.data());
+        glUniform1i(u.gridSize, filter.gridSize);
+        glUniform2fv(u.uvMin, 1, filter.uvMin.data());
+        glUniform2fv(u.uvMax, 1, filter.uvMax.data());
+    }
     applyRoundedClip(program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(glTexture->target(), glTexture->name());
@@ -576,7 +603,7 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
             core::ColorConversion::between(srcColor, outputContext().colorDescription);
     const bool colorChanged = !uniforms.lastColor
             || uniforms.lastColor->isNoop != conv.isNoop
-            || (!conv.isNoop
+            || ((!conv.isNoop || filter.gridSize)
                 && (uniforms.lastColor->matrix != conv.matrix
                     || uniforms.lastColor->sourceTf != conv.sourceTf
                     || uniforms.lastColor->sourcePower != conv.sourcePower
@@ -588,7 +615,8 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
                     || uniforms.lastColor->targetMaxLuminance != conv.targetMaxLuminance));
     if (colorChanged && uniforms.colorConvert >= 0) {
         glUniform1f(uniforms.colorConvert, conv.isNoop ? 0.0f : 1.0f);
-        if (!conv.isNoop) {
+        // Even a same-encoding downsample averages in linear light.
+        if (!conv.isNoop || filter.gridSize) {
             glUniformMatrix3fv(uniforms.colorMatrix, 1, GL_FALSE, conv.matrix.m.data());
             glUniform1i(uniforms.srcTf, static_cast<int>(conv.sourceTf));
             glUniform1f(uniforms.srcPower, conv.sourcePower);
