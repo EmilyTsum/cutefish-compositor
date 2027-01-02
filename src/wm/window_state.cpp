@@ -10,6 +10,7 @@
 #include "wm/activation.h"
 #include "wm/effect_preferences.h"
 #include "wm/placement.h"
+#include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 #include "wm/window_observer.h"
@@ -164,6 +165,9 @@ void WindowState::enterState(WindowStateType next)
         return;
     if (next == m_type)
         return;
+
+    if (auto *handler = m_window->manager() ? m_window->manager()->eventHandler() : nullptr)
+        handler->abortResize(m_window);
 
     const WindowStateType previous = m_type;
     const base::Rect previousBounds = m_window->bounds();

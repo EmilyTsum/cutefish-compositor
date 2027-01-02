@@ -217,6 +217,7 @@ private:
         ~ScopedConfigure();
 
         void setNeedsConfigure() { m_needsConfigure = true; }
+        void setConsumeSettlingResizeEdge() { m_consumeSettlingResizeEdge = true; }
 
     private:
         ShellSurface *m_shellSurface;
@@ -224,6 +225,7 @@ private:
         std::shared_ptr<ShellSurface *> m_alive;
         const bool m_forceConfigure;
         bool m_needsConfigure = false;
+        bool m_consumeSettlingResizeEdge = false;
     };
 
     struct Config {
@@ -242,7 +244,7 @@ private:
         base::Point originOffset;
         ResizeEdge resizeEdge = ResizeEdge::None;
         std::optional<ConfigureState> acknowledgedConfigure;
-        bool resizeConfigureCommitted = false;
+        uint64_t resizeConfigureGeneration = 0;
         bool decorationRemoval = false;
         std::optional<base::Rect> popupBounds;
     };
@@ -330,7 +332,8 @@ private:
     ResizeEdge m_activeResizeEdge = ResizeEdge::None;
     ResizeEdge m_settlingResizeEdge = ResizeEdge::None;
     std::optional<uint32_t> m_pendingResizeSerial;
-    bool m_pendingResizeCommit = false;
+    uint64_t m_resizeConfigureGeneration = 0;
+    uint64_t m_pendingResizeCommitGeneration = 0;
 
     bool m_hasDecorationObject = false;
     bool m_decorationRemovalPending = false;
@@ -339,6 +342,7 @@ private:
     bool m_hasDialogObject = false;
     bool m_modal = false;
     base::Rect m_configuredContentBounds;
+    base::Size m_committedVisibleSize;
     base::Size m_boundsTransitionOldContentSize;
 
     bool m_applyingClientBounds = false;

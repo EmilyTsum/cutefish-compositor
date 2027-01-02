@@ -192,6 +192,10 @@ void ToplevelEventHandler::releaseHeldResize(bool force)
         m_heldResize.reset();
         return;
     }
+    if (m_resizer->window()->state()->stateType() != m_initialStateType) {
+        abortResize(m_resizer->window());
+        return;
+    }
     if (!force && m_resizer->window()->hasPendingResizeConfigure())
         return;
     ++m_resizeHoldGeneration;
@@ -201,6 +205,35 @@ void ToplevelEventHandler::releaseHeldResize(bool force)
         return;
     holdResize();
     applyMotion(*location);
+}
+
+void ToplevelEventHandler::abortResize(Window *window)
+{
+    if (!m_resizer || !m_resizer->isResize() || m_resizer->window() != window)
+        return;
+
+    ++m_resizeHoldGeneration;
+    m_heldResize.reset();
+    m_holdingResize = false;
+
+    CF_DEBUG(cfInputTransitions) << "drag finish target" << draggedWindow()
+                                << "reason state-change-abort";
+
+    // Out of the member first: callbacks below may start another drag or destroy the window.
+    std::unique_ptr<WindowResizer> resizer = std::move(m_resizer);
+    m_touchId.reset();
+    m_initialRestoreBounds = base::Rect();
+    m_snapController->end();
+
+    Window *target = resizer->window();
+    target->setRestoringFromDragInternal(false);
+    target->setResizingInternal(false);
+    target->setDraggedInternal(false);
+
+    if (!m_resizer) {
+        if (auto *seat = m_manager->seat())
+            seat->setCursorOverride(std::nullopt);
+    }
 }
 
 void ToplevelEventHandler::onResizeConfigureCommitted(Window *window)
@@ -323,8 +356,10 @@ void ToplevelEventHandler::settleDrag(WindowResizer *resizer, SnapType snapped,
 
 void ToplevelEventHandler::completeDrag(DragResult result)
 {
-    if (result == DragResult::Success)
+    if (result == DragResult::Success && m_resizer && m_resizer->isResize()
+        && m_resizer->window()->state()->stateType() == m_initialStateType) {
         releaseHeldResize(/*force=*/true);
+    }
     ++m_resizeHoldGeneration;
     m_heldResize.reset();
     m_holdingResize = false;
@@ -347,11 +382,13 @@ void ToplevelEventHandler::completeDrag(DragResult result)
     if (result != DragResult::WindowDestroyed) {
         Window *window = resizer->window();
         if (result == DragResult::Revert) {
-            resizer->revertDrag();
-            if (auto *animation = animationFor(window))
-                animation->setDragTarget(window->bounds());
-            if (!initialRestoreBounds.isEmpty())
-                window->state()->setRestoreBounds(initialRestoreBounds);
+            if (window->state()->stateType() == m_initialStateType) {
+                resizer->revertDrag();
+                if (auto *animation = animationFor(window))
+                    animation->setDragTarget(window->bounds());
+                if (!initialRestoreBounds.isEmpty())
+                    window->state()->setRestoreBounds(initialRestoreBounds);
+            }
         } else {
             resizer->completeDrag();
             settleDrag(resizer.get(), snapped, initialRestoreBounds);

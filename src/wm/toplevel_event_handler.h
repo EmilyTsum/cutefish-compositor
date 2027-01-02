@@ -63,6 +63,9 @@ public:
 
     void completeDrag(DragResult result);
 
+    // Aborts an active interactive resize without reverting or settling bounds (e.g. state change).
+    void abortResize(Window *window);
+
     // Called when a resizing window commits its acknowledged resize configure.
     void onResizeConfigureCommitted(Window *window);
 

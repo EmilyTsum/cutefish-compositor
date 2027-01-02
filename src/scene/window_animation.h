@@ -238,7 +238,7 @@ private:
     GenieSetup steppedGenie(double elapsedMs, double *modelMs) const;
     bool drawsGenie(const Sample &sample) const;
     void drawGenie(render::Renderer &renderer, const Sample &sample) const;
-    base::Rect textureCoverage() const;
+    base::Rect textureCoverage(bool revealHidden = false) const;
     bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale) const;
     // `repaint` receives the part to draw again, or empty for all of it.
     bool textureIsCurrent(render::Renderer &renderer, const base::Rect &coverage,
