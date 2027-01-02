@@ -13,6 +13,7 @@
 
 #include "accelerators/accelerator_delegate.h"
 #include "display/display_manager.h"
+#include "input/seat.h"
 #include "session/screen_saver_service.h"
 #include "session/session_controller.h"
 #include "wm/activation.h"
@@ -203,11 +204,15 @@ void moveActiveWindowBetweenDisplays(const CommandContext &context)
     if (bounds.y() < workArea.y())
         bounds.moveTop(workArea.y());
 
-    context.windowManager->setWindowOutput(window, target.waylandName);
-    if (window->state()->isNormal())
+    if (window->state()->isNormal()) {
+        context.windowManager->clearWindowOutput(window);
         window->requestBounds(bounds);
-    else
+    } else {
+        context.windowManager->setWindowOutput(window, target.waylandName);
         window->state()->onEvent(wm::WMEvent(wm::WMEventType::WorkAreaChanged));
+        if (!window->state()->isFullscreen())
+            context.windowManager->clearWindowOutput(window);
+    }
 }
 
 void lockScreen(const CommandContext &context)
@@ -313,20 +318,34 @@ void keyboardBrightnessUp(const CommandContext &context)
     context.delegate->keyboardBrightnessUp();
 }
 
+static wm::DesksController *targetDesks(const CommandContext &context)
+{
+    auto *manager = context.windowManager;
+    auto *desks = manager->desks();
+    if (auto *window = targetWindow(context)) {
+        auto *desk = desks->deskOf(window);
+        desks->setCurrentOutput(desk ? desk->outputId() : manager->outputIdFor(window));
+    } else {
+        desks->setCurrentOutput(manager->seat() ? manager->outputIdAt(manager->seat()->pointerLocation())
+                                                : manager->primaryOutputId());
+    }
+    return desks;
+}
+
 void activateDesk(const CommandContext &context, bool activateLeft)
 {
-    context.windowManager->desks()->activateAdjacentDesk(activateLeft,
+    targetDesks(context)->activateAdjacentDesk(activateLeft,
                                                          wm::DesksSwitchSource::DeskSwitchShortcut);
 }
 
 void activateDeskAtIndex(const CommandContext &context, AcceleratorAction action)
 {
-    wm::DesksController *desks = context.windowManager->desks();
+    wm::DesksController *desks = targetDesks(context);
     // One desk animation at a time.
     if (desks->areDesksBeingModified())
         return;
     const int index = int(action) - int(AcceleratorAction::DesksActivate0);
-    if (wm::Desk *desk = desks->deskAt(index))
+    if (wm::Desk *desk = desks->userDeskAt(index))
         desks->activateDesk(desk, wm::DesksSwitchSource::IndexedDeskSwitchShortcut);
     else
         desks->performHitTheWallAnimation(/*goingLeft=*/false);
@@ -334,13 +353,18 @@ void activateDeskAtIndex(const CommandContext &context, AcceleratorAction action
 
 void moveActiveItem(const CommandContext &context, bool goingLeft)
 {
-    wm::DesksController *desks = context.windowManager->desks();
+    wm::DesksController *desks = targetDesks(context);
     if (desks->areDesksBeingModified())
         return;
     wm::Window *window = targetWindow(context);
     if (!window || !desks->belongsToActiveDesk(window))
         return;
-    const int target = desks->activeDeskIndex() + (goingLeft ? -1 : 1);
+    if (window->state()->isFullscreen() || desks->activeDesk()->isFullscreen())
+        return;
+    const int step = goingLeft ? -1 : 1;
+    int target = desks->activeDeskIndex() + step;
+    while (desks->deskAt(target) && desks->deskAt(target)->isFullscreen())
+        target += step;
     if (!desks->deskAt(target))
         return;
     desks->sendToDeskAtIndex(window, target);
@@ -348,7 +372,7 @@ void moveActiveItem(const CommandContext &context, bool goingLeft)
 
 void newDesk(const CommandContext &context)
 {
-    wm::DesksController *desks = context.windowManager->desks();
+    wm::DesksController *desks = targetDesks(context);
     if (!desks->canCreateDesks() || desks->areDesksBeingModified())
         return;
     if (wm::Desk *desk = desks->newDesk(wm::DesksCreationRemovalSource::Keyboard))
@@ -357,7 +381,7 @@ void newDesk(const CommandContext &context)
 
 void removeCurrentDesk(const CommandContext &context)
 {
-    wm::DesksController *desks = context.windowManager->desks();
+    wm::DesksController *desks = targetDesks(context);
     if (context.windowManager->eventHandler()->draggedWindow())
         return;
     if (!desks->canRemoveDesks() || desks->areDesksBeingModified())
@@ -368,7 +392,7 @@ void removeCurrentDesk(const CommandContext &context)
 void toggleAssignToAllDesks(const CommandContext &context)
 {
     wm::Window *window = targetWindow(context);
-    wm::DesksController *desks = context.windowManager->desks();
+    wm::DesksController *desks = targetDesks(context);
     // Only a desk's own windows: an always-on-top window is on every desk
     // already.
     if (!window || (!desks->belongsToActiveDesk(window) && !desks->isVisibleOnAllDesks(window)))

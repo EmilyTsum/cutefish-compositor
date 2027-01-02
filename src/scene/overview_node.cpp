@@ -585,7 +585,7 @@ void OverviewNode::render(render::Renderer &renderer) const
     if (!isActive() || !isVisible())
         return;
     const double now = frameNow(renderer, m_now);
-    if (m_contentHidden) {
+    if (!occludesOutput(renderer)) {
         if (!renderer.capturing)
             advance(now);
         return;
@@ -692,11 +692,18 @@ void OverviewNode::setAccentColor(const render::Color &color)
     notifyChanged();
 }
 
-void OverviewNode::setContentHidden(bool hidden)
+bool OverviewNode::occludesOutput(const render::Renderer &renderer) const
 {
-    if (m_contentHidden == hidden)
+    return isActive() && (!m_contentHidden || (!m_hiddenOutput.isEmpty()
+            && m_hiddenOutput != viewportOf(renderer, *this)));
+}
+
+void OverviewNode::setContentHidden(bool hidden, const base::Rect &output)
+{
+    if (m_contentHidden == hidden && m_hiddenOutput == output)
         return;
     m_contentHidden = hidden;
+    m_hiddenOutput = output;
     notifyChanged();
 }
 
@@ -710,7 +717,7 @@ void OverviewNode::setRaised(int index)
 
 void OverviewNode::renderDragged(render::Renderer &renderer) const
 {
-    if (!isActive() || !isVisible() || m_dragged < 0 || m_dragged >= int(m_items.size()))
+    if (!occludesOutput(renderer) || !isVisible() || m_dragged < 0 || m_dragged >= int(m_items.size()))
         return;
     const double now = frameNow(renderer, m_now);
     renderItem(renderer, m_dragged, progress(now), now);

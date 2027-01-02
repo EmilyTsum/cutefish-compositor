@@ -31,20 +31,6 @@ bool isEdgeSurface(const Window *window)
             && !window->isPopup();
 }
 
-bool isWorkspaceWindow(const Window *window)
-{
-    return window->role() == WindowRole::Normal && !window->isPopup() && window->isVisible();
-}
-
-bool isFullscreenOrOverFullscreen(const Window *window)
-{
-    for (; window; window = window->transientParent()) {
-        if (window->stateType() == WindowStateType::Fullscreen)
-            return true;
-    }
-    return false;
-}
-
 ScreenEdge edgeFor(const base::Rect &bounds, const base::Rect &output)
 {
     if (bounds.width() >= bounds.height()) {
@@ -226,27 +212,9 @@ const DockLayoutManager::Dock *DockLayoutManager::dockFor(const Window *window) 
     return it == m_docks.end() ? nullptr : it->second.get();
 }
 
-const Window *DockLayoutManager::topmostWindowFor(const base::Rect &output) const
-{
-    const auto &windows = m_manager->windows();
-    auto onOutput = [&](const Window *window) {
-        return isWorkspaceWindow(window) && m_manager->outputBoundsFor(window) == output;
-    };
-
-    const Window *active = m_manager->activation()->activeWindow();
-    if (active && onOutput(active))
-        return active;
-    for (auto it = windows.rbegin(); it != windows.rend(); ++it) {
-        if (onOutput(*it))
-            return *it;
-    }
-    return nullptr;
-}
-
 WorkspaceState DockLayoutManager::workspaceStateFor(const base::Rect &output) const
 {
-    const Window *topmost = topmostWindowFor(output);
-    if (topmost && isFullscreenOrOverFullscreen(topmost))
+    if (fullscreenWindowFor(output))
         return WorkspaceState::Fullscreen;
 
     if (m_manager->hasMaximizedWindow(output))
@@ -256,9 +224,12 @@ WorkspaceState DockLayoutManager::workspaceStateFor(const base::Rect &output) co
 
 Window *DockLayoutManager::fullscreenWindowFor(const base::Rect &output) const
 {
-    for (Window *window = m_manager->activation()->activeWindow(); window; window = window->transientParent()) {
-        if (window->stateType() == WindowStateType::Fullscreen)
-            return m_manager->outputBoundsFor(window) == output ? window : nullptr;
+    const auto &windows = m_manager->windows();
+    for (auto it = windows.rbegin(); it != windows.rend(); ++it) {
+        Window *window = *it;
+        if (window->isVisible() && window->stateType() == WindowStateType::Fullscreen
+            && m_manager->outputBoundsFor(window) == output)
+            return window;
     }
     return nullptr;
 }

@@ -219,7 +219,7 @@ double DeskSwitchNode::position(double now) const
         return rubberBand(fingerPosition(now - kResampleLatencyMs));
     case Motion::Tween: {
         const double t = std::clamp((now - m_animationStart) / m_animation.durationMs, 0.0, 1.0);
-        const double eased = m_type == Type::Glide ? accel20Decel60(t) : accel20Decel100(t);
+        const double eased = (m_type == Type::Glide || m_type == Type::Fullscreen) ? accel20Decel60(t) : accel20Decel100(t);
         return m_animation.from + (m_animation.to - m_animation.from) * eased;
     }
     case Motion::Spring:
@@ -250,10 +250,16 @@ void DeskSwitchNode::startAnimation()
         return;
     }
     m_animation = {from, to,
-                   scaled(m_type == Type::Glide ? kGlideDurationMs : kQuickAnimationDurationMs)};
+                   scaled(m_type == Type::Quick ? kQuickAnimationDurationMs : kGlideDurationMs)};
     m_motion = Motion::Tween;
     m_position = from;
     m_animationStart = now;
+    if (m_foreground && m_ready) {
+        if (m_ready())
+            m_ready = {};
+        else
+            m_waitStart = now;
+    }
     m_finishNotified = false;
     notifyChanged();
 }
@@ -411,11 +417,25 @@ void DeskSwitchNode::stop()
     m_finishNotified = false;
     m_reachedEdge = false;
     m_hitTheWall.reset();
+    m_excluded.clear();
+    m_ready = {};
+    m_foreground = {};
+    m_waitStart = -1;
+    m_failedCapture = false;
     if (wasActive)
         notifyChanged();
 }
 
-void DeskSwitchNode::paintCoveredContent(render::Renderer &renderer) const
+void DeskSwitchNode::setForeground(std::set<const Node *> excluded, std::function<bool()> ready,
+                                   std::function<void(render::Renderer &, double)> draw)
+{
+    m_excluded = std::move(excluded);
+    m_ready = std::move(ready);
+    m_foreground = std::move(draw);
+}
+
+void DeskSwitchNode::paintCoveredContent(render::Renderer &renderer,
+                                         const std::set<const Node *> &excluded) const
 {
     renderer.clear(kBlack);
     if (!parent())
@@ -424,26 +444,29 @@ void DeskSwitchNode::paintCoveredContent(render::Renderer &renderer) const
     const auto end = std::find(siblings.begin(), siblings.end(), this);
     auto first = siblings.begin();
     for (auto it = siblings.begin(); it != end; ++it) {
-        if ((*it)->isVisible() && (*it)->occludesOutput(renderer))
+        if (!excluded.contains(*it) && (*it)->isVisible() && (*it)->occludesOutput(renderer))
             first = it;
     }
-    for (auto it = first; it != end; ++it)
-        (*it)->render(renderer);
+    for (auto it = first; it != end; ++it) {
+        if (!excluded.contains(*it))
+            (*it)->render(renderer);
+    }
 }
 
 void DeskSwitchNode::takeFrame(render::Renderer &renderer, const base::Rect &viewport) const
 {
-    if (m_captureDesk < 0 || renderer.capturing)
+    if (m_captureDesk < 0 || renderer.capturing || (m_foreground && m_failedCapture))
         return;
     const auto output = m_frames.find(renderer.outputContext().outputId);
     if (output == m_frames.end() || output->second.count(m_captureDesk))
         return;
     std::unique_ptr<render::Texture> texture;
     if (!renderer.renderToTexture(texture, viewport, [&] {
-            paintCoveredContent(renderer);
-        }))
+            paintCoveredContent(renderer, m_excluded);
+        }) || !texture) {
         texture.reset();
-    else
+        m_failedCapture = true;
+    } else
         texture->contentOpaque = true;
     output->second[m_captureDesk] = std::move(texture);
 
@@ -452,7 +475,7 @@ void DeskSwitchNode::takeFrame(render::Renderer &renderer, const base::Rect &vie
             return entry.second.count(desk) > 0;
         })) {
         m_captureDesk = -1;
-        if (m_endingScreenshotTaken)
+        if (m_endingScreenshotTaken && !(m_foreground && m_failedCapture))
             m_endingScreenshotTaken();
     }
 }
@@ -563,6 +586,9 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
 {
     if (!isActive() || !isVisible())
         return;
+    if ((!m_outputId.empty() && renderer.outputContext().outputId != m_outputId)
+        || !m_frames.contains(renderer.outputContext().outputId))
+        return;
     const double now = renderer.frameTime >= 0 ? renderer.frameTime : double(m_now());
     const auto &context = renderer.outputContext();
     const base::Rect viewport =
@@ -582,7 +608,24 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
     }
 
     takeFrame(renderer, viewport);
+    if (m_foreground && !renderer.capturing) {
+        if (m_failedCapture) {
+            if (!std::exchange(m_finishNotified, true) && m_finished)
+                m_finished();
+            return;
+        }
+        if (m_waitStart >= 0 && m_ready) {
+            // Suspend both layers on their first frame until resized content arrives.
+            m_animationStart = now;
+            if (m_ready() || now - m_waitStart >= 500)
+                m_ready = {};
+        }
+    }
     renderStrip(renderer, viewport, now);
+    if (m_foreground) {
+        const double t = std::abs(position(now) - slotOf(m_startingDesk));
+        m_foreground(renderer, t);
+    }
     if (renderer.capturing)
         return;
     if (m_motion == Motion::Tracking) {
@@ -607,16 +650,17 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
 
 bool DeskSwitchNode::occludesOutput(const render::Renderer &renderer) const
 {
+    if (!m_outputId.empty() && renderer.outputContext().outputId != m_outputId)
+        return false;
     const auto output = m_frames.find(renderer.outputContext().outputId);
-    if (output == m_frames.end())
+    if (output == m_frames.end() || (m_foreground && m_failedCapture))
         return false;
     return !m_hitTheWall || output->second.count(0);
 }
 
 void DeskSwitchNode::releaseRenderResources()
 {
-    m_frames.clear();
-    m_stillFrames.clear();
+    stop();
     Node::releaseRenderResources();
 }
 

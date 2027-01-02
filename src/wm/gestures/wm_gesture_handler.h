@@ -11,6 +11,7 @@
 #include <functional>
 
 #include "input/gesture_filter.h"
+#include "display/display_types.h"
 
 namespace cutefish::wm {
 
@@ -58,6 +59,7 @@ private:
         double owedTravel = 0;
         double timeMs = 0;
         bool ignored = false;
+        display::DisplayId output;
     };
 
     DesksController *m_desks = nullptr;

@@ -672,14 +672,14 @@ TEST_F(OverviewTest, ADeskDraggedAlongTheBarTakesItsNewPlaceAndTheNamesFollowThe
     const double step = slots[1].bounds.x() - slots[0].bounds.x();
     moveTo(from + base::PointF(step * 0.6, 0));
     shown = desksShown();
-    EXPECT_EQ(uintptr_t(second), shown[0].id);
+    EXPECT_EQ(second->id(), shown[0].id);
     EXPECT_EQ(slots[0].bounds, shown[0].bounds);
-    EXPECT_EQ(uintptr_t(first), shown[1].id);
+    EXPECT_EQ(first->id(), shown[1].id);
     EXPECT_TRUE(shown[1].dragged);
 
     moveTo(from + base::PointF(step * 5, 0));
     shown = desksShown();
-    EXPECT_EQ(uintptr_t(first), shown[2].id);
+    EXPECT_EQ(first->id(), shown[2].id);
     EXPECT_EQ(slots[2].bounds, shown[2].bounds);
     input.onPointerButton(at(now), BTN_LEFT, false);
 
@@ -695,7 +695,7 @@ TEST_F(OverviewTest, ADeskDraggedAlongTheBarTakesItsNewPlaceAndTheNamesFollowThe
         EXPECT_EQ(slots[index].bounds, shown[index].bounds);
         EXPECT_EQ("Desktop " + std::to_string(index + 1), shown[index].name);
     }
-    EXPECT_EQ(uintptr_t(first), shown[2].id);
+    EXPECT_EQ(first->id(), shown[2].id);
     EXPECT_TRUE(shown[2].active);
 }
 
@@ -1413,9 +1413,11 @@ TEST_F(MultiOutputOverviewTest, AnOutputGoingOrComingLaysItOutAgain)
     EXPECT_EQ(State::Shown, overview->state());
     EXPECT_EQ(kOutput, node->geometry());
     ASSERT_EQ(1u, overview->bars().size());
-    ASSERT_EQ(2u, overview->items().size());
-    for (const Window *window : {here, there})
-        EXPECT_TRUE(base::RectF(kOutput).contains(placeOf(window)));
+    ASSERT_EQ(2u, overview->bars()[0].desks.size());
+    ASSERT_EQ(1u, overview->items().size());
+    EXPECT_TRUE(base::RectF(kOutput).contains(placeOf(here)));
+    EXPECT_TRUE(there->isDeskHidden());
+    EXPECT_EQ(desk(1), desks->deskOf(there));
 
     apply(true);
     const base::Rect both = kOutput.united(kSecondary);
@@ -1423,5 +1425,272 @@ TEST_F(MultiOutputOverviewTest, AnOutputGoingOrComingLaysItOutAgain)
     EXPECT_EQ(both, bar->geometry());
     ASSERT_EQ(2u, overview->bars().size());
     EXPECT_EQ(kSecondary, overview->bars()[1].output);
-    EXPECT_EQ(2u, overview->items().size());
+    EXPECT_EQ(1u, overview->bars()[1].desks.size());
+    EXPECT_EQ(1u, overview->items().size());
+}
+
+TEST_F(MultiOutputOverviewTest, OnlyTheOwnersBarGetsTheFullscreenSpaceAndCanExitIt)
+{
+    input.setTopology({kOutput, kSecondary}, kOutput);
+    Window *owner = makeWindow({1100, 100, 300, 200});
+    owner->setTitle("Movie");
+    owner->setFullscreen(true);
+    show();
+    ASSERT_EQ(2u, overview->bars().size());
+    ASSERT_EQ(1u, overview->bars()[0].desks.size());
+    ASSERT_EQ(2u, overview->bars()[1].desks.size());
+    const auto space = overview->bars()[1].desks.back();
+    EXPECT_EQ(desks->deskOf(owner)->id(), space.id);
+    EXPECT_EQ("Movie", space.name);
+    moveTo(space.bounds.center());
+    EXPECT_TRUE(overview->bars()[1].desks.back().closeShown);
+    // Crossing onto the primary output clamps the drag to the owner's first slot.
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    moveTo(overview->bars()[0].desks[0].bounds.center());
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    ASSERT_EQ(1u, overview->bars()[0].desks.size());
+    ASSERT_EQ(2u, overview->bars()[1].desks.size());
+    const auto moved = overview->bars()[1].desks.front();
+    EXPECT_EQ(space.id, moved.id);
+    EXPECT_EQ(displayId("b"), desks->deskOf(owner)->outputId());
+    moveTo(moved.bounds.center());
+    click(scene::OverviewDeskBarNode::closeButtonRect(moved.bounds).center());
+    EXPECT_FALSE(owner->state()->isFullscreen());
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_EQ(1u, overview->bars()[1].desks.size());
+    EXPECT_EQ(nullptr, desks->animation());
+}
+
+TEST_F(OverviewTest, FullscreenAndUserDesksCanPassEachOtherInTheBar)
+{
+    Desk *first = desk(0);
+    Desk *second = desks->newDesk(DesksCreationRemovalSource::Api);
+    Window *movie = makeWindow({100, 100, 300, 200});
+    movie->setTitle("Movie");
+    movie->setFullscreen(true);
+    Desk *video = desks->deskOf(movie);
+    desks->activateDesk(second, DesksSwitchSource::ApiSwitch);
+    Window *owner = makeWindow({200, 150, 300, 200});
+    owner->setFullscreen(true);
+    Desk *app = desks->deskOf(owner);
+    show();
+    const auto slots = overview->bars()[0].desks;
+    ASSERT_EQ(4u, slots.size());
+
+    const auto drag = [&](int from, int to, const std::vector<Desk *> &order) {
+        SCOPED_TRACE(testing::Message() << from << " to " << to);
+        moveTo(slots[from].bounds.center());
+        input.onPointerButton(at(now), BTN_LEFT, true);
+        EXPECT_TRUE(overview->bars()[0].desks[from].pressed);
+        moveTo(slots[to].bounds.center());
+        EXPECT_EQ(order[to], desk(from));
+        const auto &preview = overview->bars()[0].desks;
+        ASSERT_EQ(order.size(), preview.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            EXPECT_EQ(order[i]->id(), preview[i].id);
+            EXPECT_EQ(slots[i].bounds, preview[i].bounds);
+            EXPECT_EQ(int(i) == to, preview[i].dragged);
+            EXPECT_EQ(order[i] == app, preview[i].active);
+            EXPECT_FALSE(preview[i].closeShown);
+        }
+        paint();
+        input.onPointerButton(at(now), BTN_LEFT, false);
+        ASSERT_EQ(State::Shown, overview->state());
+        EXPECT_EQ(app, desks->activeDesk());
+        const auto &shown = overview->bars()[0].desks;
+        ASSERT_EQ(order.size(), shown.size());
+        int number = 0;
+        for (size_t i = 0; i < order.size(); ++i) {
+            EXPECT_EQ(order[i], desk(int(i)));
+            EXPECT_EQ(order[i]->id(), shown[i].id);
+            EXPECT_FALSE(shown[i].dragged);
+            EXPECT_EQ(order[i] == app, shown[i].active);
+            if (order[i] == app)
+                EXPECT_EQ("app", shown[i].name);
+            else if (order[i] == video)
+                EXPECT_EQ("Movie", shown[i].name);
+            else
+                EXPECT_EQ("Desktop " + std::to_string(++number), shown[i].name);
+        }
+    };
+
+    drag(3, 0, {app, first, video, second});
+    drag(0, 3, {first, video, second, app});
+    drag(0, 2, {video, second, first, app});
+    EXPECT_EQ(video, desks->deskOf(movie));
+    EXPECT_EQ(app, desks->deskOf(owner));
+}
+
+TEST_F(OverviewTest, ExitingFullscreenDuringADragDoesNotClickTheDeskUnderneath)
+{
+    Window *owner = makeWindow({100, 100, 300, 200});
+    owner->setFullscreen(true);
+    show();
+    const auto slots = overview->bars()[0].desks;
+    ASSERT_EQ(2u, slots.size());
+    moveTo(slots[1].bounds.center());
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    moveTo(slots[0].bounds.center());
+    ASSERT_TRUE(overview->bars()[0].desks[0].dragged);
+    owner->setFullscreen(false);
+    ASSERT_EQ(1u, overview->bars()[0].desks.size());
+    moveTo(overview->bars()[0].desks[0].bounds.center());
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_FALSE(overview->bars()[0].desks[0].dragged);
+}
+
+TEST_F(OverviewTest, FullscreenWindowTileCannotBeDraggedToAUserDesk)
+{
+    Window *owner = makeWindow({100, 100, 300, 200});
+    owner->setFullscreen(true);
+    show();
+    ASSERT_GE(indexOf(owner), 0);
+    moveTo(placeOf(owner).center());
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    moveTo(overview->bars()[0].desks[0].bounds.center());
+    EXPECT_FALSE(overview->bars()[0].desks[0].highlighted);
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_TRUE(owner->state()->isFullscreen());
+    EXPECT_EQ(desk(1), desks->deskOf(owner));
+}
+
+TEST_F(MultiOutputOverviewTest, SimultaneousSwitchesFinishOnlyOnTheirOwnOutput)
+{
+    auto *a = static_cast<scene::DeskSwitchNode *>(surfaceContainer->addChild(
+            std::make_unique<scene::DeskSwitchNode>([this] { return now; })));
+    auto *b = static_cast<scene::DeskSwitchNode *>(surfaceContainer->addChild(
+            std::make_unique<scene::DeskSwitchNode>([this] { return now; })));
+    manager.setDeskOverlays({node, a, b, bar});
+    desks->setScreenshotter([this](const auto &paint) {
+        const auto id = desks->currentOutput();
+        const auto bounds = displays.display(id)->bounds;
+        renderer.setOutputContext({id.value(), bounds, bounds.size(), 1, 0, 0, {}});
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames[id.value()] = std::make_unique<FrameTexture>(bounds.size());
+        return frames;
+    });
+    for (auto *overlay : {a, b}) {
+        desks->setCurrentOutput(displayId(overlay == a ? "a" : "b"));
+        desks->setSwitchNode(overlay);
+        Desk *second = desks->newDesk(DesksCreationRemovalSource::Api);
+        desks->activateDesk(second, DesksSwitchSource::DeskSwitchShortcut);
+        ASSERT_TRUE(overlay->isActive());
+    }
+    auto draw = [&](const char *name, const base::Rect &bounds) {
+        renderer.setOutputContext({name, bounds, bounds.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(now);
+        surfaceContainer->render(renderer);
+        flush();
+    };
+    draw("a", kOutput);
+    EXPECT_TRUE(a->isAnimating());
+    EXPECT_FALSE(b->endingScreenshotTaken());
+    now += 1500;
+    draw("a", kOutput);
+    EXPECT_FALSE(a->isActive());
+    EXPECT_TRUE(b->isActive());
+    EXPECT_EQ(displayId("b"), desks->currentOutput());
+    draw("b", kSecondary);
+    now += 1500;
+    draw("b", kSecondary);
+    EXPECT_FALSE(b->isActive());
+}
+
+TEST_F(OverviewTest, OrdinaryTileCannotBeDroppedIntoAFullscreenSpace)
+{
+    Window *owner = makeWindow({100, 100, 300, 200});
+    owner->setFullscreen(true);
+    desks->activateDesk(desk(0), DesksSwitchSource::ApiSwitch);
+    Window *ordinary = makeWindow({200, 150, 300, 200});
+    show();
+    Desk *desktop = desks->deskOf(ordinary);
+    Desk *space = desks->deskOf(owner);
+    moveTo(overview->bars()[0].desks[1].bounds.center());
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    moveTo(overview->bars()[0].desks[0].bounds.center());
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    ASSERT_EQ(space, desk(0));
+    ASSERT_EQ(desktop, desks->activeDesk());
+    EXPECT_EQ(1, desks->activeDeskIndex());
+
+    ASSERT_GE(indexOf(ordinary), 0);
+    moveTo(placeOf(ordinary).center());
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    moveTo(overview->bars()[0].desks[0].bounds.center());
+    EXPECT_FALSE(overview->bars()[0].desks[0].highlighted);
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    EXPECT_EQ(desktop, desks->deskOf(ordinary));
+    EXPECT_EQ(space, desks->deskOf(owner));
+    EXPECT_EQ(State::Shown, overview->state());
+}
+
+TEST_F(MultiOutputOverviewTest, ExitingFullscreenAcrossDisplaysSkipsSwitchAnimation)
+{
+    auto *a = static_cast<scene::DeskSwitchNode *>(surfaceContainer->addChild(
+            std::make_unique<scene::DeskSwitchNode>([this] { return now; })));
+    auto *b = static_cast<scene::DeskSwitchNode *>(surfaceContainer->addChild(
+            std::make_unique<scene::DeskSwitchNode>([this] { return now; })));
+    manager.setDeskOverlays({node, a, b, bar});
+    desks->setScreenshotter([this](const auto &paint) {
+        const auto id = desks->currentOutput();
+        const auto bounds = displays.display(id)->bounds;
+        renderer.setOutputContext({id.value(), bounds, bounds.size(), 1, 0, 0, {}});
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames[id.value()] = std::make_unique<FrameTexture>(bounds.size());
+        return frames;
+    });
+    desks->setCurrentOutput(displayId("a"));
+    desks->setSwitchNode(a);
+    desks->setCurrentOutput(displayId("b"));
+    desks->setSwitchNode(b);
+
+    Window *owner = makeWindow({100, 100, 300, 200});
+    Desk *origin = desks->deskOf(owner);
+    ASSERT_EQ(displayId("a"), origin->outputId());
+    manager.setWindowOutput(owner, "Cutefish-b");
+    owner->setFullscreen(true);
+    ASSERT_EQ(displayId("b"), desks->deskOf(owner)->outputId());
+    ASSERT_FALSE(a->isActive());
+    ASSERT_FALSE(b->isActive());
+
+    owner->setFullscreen(false);
+    EXPECT_FALSE(a->isActive());
+    EXPECT_FALSE(b->isActive());
+    EXPECT_EQ(nullptr, desks->desksForOutput(displayId("a"))->animation);
+    EXPECT_EQ(nullptr, desks->desksForOutput(displayId("b"))->animation);
+    EXPECT_EQ(origin, desks->deskOf(owner));
+    EXPECT_TRUE(owner->isVisible());
+}
+
+TEST_F(MultiOutputOverviewTest, DraggingAWindowOntoAnotherDisplaysBarDoesNotHighlightOrCreateADesk)
+{
+    input.setTopology({kOutput, kSecondary}, kOutput);
+    Window *window = makeWindow({100, 100, 300, 200});
+    show();
+    ASSERT_EQ(2u, overview->bars().size());
+    ASSERT_EQ(1u, desks->desksForOutput(displayId("b"))->desks.size());
+
+    const base::PointF from = placeOf(window).center();
+    const base::PointF otherDesk = overview->bars()[1].desks[0].bounds.center();
+    const base::PointF otherNew = overview->bars()[1].newDesk.center();
+    moveTo(from);
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    moveTo(otherDesk);
+    EXPECT_FALSE(overview->bars()[1].desks[0].highlighted);
+    moveTo(otherNew);
+    EXPECT_FALSE(overview->bars()[1].newDeskHighlighted);
+    input.onPointerButton(at(now), BTN_LEFT, false);
+
+    EXPECT_EQ(1u, desks->desksForOutput(displayId("b"))->desks.size());
+    EXPECT_EQ(displayId("a"), desks->deskOf(window)->outputId());
+    EXPECT_EQ(State::Shown, overview->state());
+
+    moveTo(otherNew);
+    EXPECT_TRUE(overview->bars()[1].newDeskHighlighted);
+    click(otherNew);
+    EXPECT_EQ(2u, desks->desksForOutput(displayId("b"))->desks.size());
 }

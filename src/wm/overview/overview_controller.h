@@ -149,7 +149,7 @@ private:
     void updateNodes(bool animate);
     void updateChrome();
     std::string deskName(int index) const;
-    bool canCloseDesks() const;
+    bool canCloseDesk(const Desk *desk) const;
 
     void takePointer();
     void releasePointer();

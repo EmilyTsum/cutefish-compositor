@@ -11,8 +11,10 @@
 #include <set>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/event_loop.h"
 #include "core/main_loop.h"
+#include "scene/window_animation.h"
 #include "wm/desks/desk.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -23,6 +25,7 @@ DeskAnimationBase::DeskAnimationBase(DesksController *controller, int endingDesk
                                      bool isContinuousGestureAnimation)
     : m_controller(controller)
     , m_node(controller->switchNode())
+    , m_output(controller->currentOutput())
     , m_endingDesk(endingDesk)
     , m_isContinuousGestureAnimation(isContinuousGestureAnimation)
     , m_screenshotTimeout(core::mainLoop())
@@ -66,14 +69,15 @@ void DeskAnimationBase::launch()
     // Both run from inside a frame, which is no place to change the scene.
     m_node->setEndingScreenshotCallback([this] {
         core::mainLoop()->post([animation = m_weakFactory.getWeakPtr()] {
-            if (animation)
+            if (animation && !animation->m_finished)
                 animation->onEndingDeskScreenshotTaken();
         });
     });
     m_node->setFinishedCallback([this] {
         core::mainLoop()->post([animation = m_weakFactory.getWeakPtr()] {
             // The fingers or another key press may have taken the strip on meanwhile.
-            if (animation && !animation->m_node->isAnimating() && !animation->m_node->isTracking())
+            if (animation && !animation->m_finished && !animation->m_node->isAnimating()
+                && !animation->m_node->isTracking())
                 animation->onDeskSwitchAnimationFinished();
         });
     });
@@ -95,12 +99,19 @@ void DeskAnimationBase::onEndingDeskScreenshotTaken()
     if (m_isContinuousGestureAnimation)
         return;
     m_node->startAnimation();
+    if (dynamic_cast<FullscreenSpaceAnimation *>(this)) {
+        // Also unwind if the output stops presenting after the capture.
+        const auto duration = int(scene::DeskSwitchNode::kGlideDurationMs * scene::motion::durationScale());
+        m_screenshotTimeout.setInterval(std::chrono::milliseconds(2 * kEndingScreenshotTimeoutMs + duration));
+        m_screenshotTimeout.start();
+    }
 }
 
 void DeskAnimationBase::onDeskSwitchAnimationFinished()
 {
     if (std::exchange(m_finished, true))
         return;
+    const base::AutoReset selected(m_controller->m_currentOutput, m_output);
     m_screenshotTimeout.stop();
     onDeskSwitchAnimationFinishedInternal();
     releaseNode();
@@ -116,9 +127,75 @@ void DeskAnimationBase::activateTargetDeskWithoutAnimation()
 {
     if (std::exchange(m_finished, true))
         return;
+    const base::AutoReset selected(m_controller->m_currentOutput, m_output);
     releaseNode();
     onDeskSwitchAnimationFinishedInternal();
     m_controller->onAnimationFinished(this);
+}
+
+FullscreenSpaceAnimation::FullscreenSpaceAnimation(DesksController *controller, Window *owner,
+                                                   bool entering)
+    : DeskAnimationBase(controller, entering ? 1 : 0, false)
+    , m_owner(owner)
+    , m_entering(entering)
+{
+}
+
+bool FullscreenSpaceAnimation::includes(const Window *window) const
+{
+    return std::find(m_foreground.begin(), m_foreground.end(), window) != m_foreground.end();
+}
+
+bool FullscreenSpaceAnimation::prepare()
+{
+    for (Window *window : m_controller->windowManager()->windows()) {
+        if (m_controller->transientRoot(window) != m_owner || !window->node())
+            continue;
+        m_excluded.insert(window->node());
+        if (window->isVisible() && dynamic_cast<scene::WindowAnimation *>(window->node()))
+            m_foreground.push_back(window);
+    }
+    if (!includes(m_owner))
+        return false;
+    bool captured = false;
+    m_start = m_controller->takeScreenshots([&](render::Renderer &renderer) {
+        captured = true;
+        for (Window *window : m_foreground) {
+            auto *layer = static_cast<scene::WindowAnimation *>(window->node());
+            captured &= layer->beginExternalTransition(renderer);
+        }
+        m_node->paintCoveredContent(renderer, m_excluded);
+    });
+    if (!captured || m_start.empty()) {
+        onDeskSwitchAnimationFinishedInternal();
+        return false;
+    }
+    return true;
+}
+
+bool FullscreenSpaceAnimation::startNode()
+{
+    m_node->setGeometry(m_controller->outputBounds());
+    m_node->start(scene::DeskSwitchNode::Type::Fullscreen, 2, m_entering ? 0 : 1, m_endingDesk,
+                  std::move(m_start), m_controller->referenceWidth());
+    m_node->setForeground(std::move(m_excluded), [this] {
+        return !static_cast<scene::WindowAnimation *>(m_owner->node())->isWaitingForBoundsContent();
+    }, [this](render::Renderer &renderer, double progress) {
+        for (Window *window : m_foreground)
+            static_cast<scene::WindowAnimation *>(window->node())->renderExternalTransition(renderer,
+                                                                                          progress);
+    });
+    return m_node->isActive();
+}
+
+void FullscreenSpaceAnimation::onDeskSwitchAnimationFinishedInternal()
+{
+    for (Window *window : m_foreground) {
+        auto *layer = static_cast<scene::WindowAnimation *>(window->node());
+        if (layer->externallyDriven())
+            layer->finish();
+    }
+    m_foreground.clear();
 }
 
 DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, int startingDesk,
@@ -146,7 +223,7 @@ bool DeskActivationAnimation::startNode()
     });
     if (frames.empty())
         return false;
-    m_node->setGeometry(m_controller->windowManager()->outputBounds());
+    m_node->setGeometry(m_controller->outputBounds());
     m_node->start(m_type, int(m_controller->desks().size()), m_startingDesk, m_endingDesk,
                   std::move(frames), m_controller->referenceWidth());
     return m_node->isActive();
@@ -238,7 +315,7 @@ bool DeskRemovalAnimation::startNode()
     std::set<std::string> outputs;
     for (const auto &[output, frame] : still)
         outputs.insert(output);
-    m_node->setGeometry(m_controller->windowManager()->outputBounds());
+    m_node->setGeometry(m_controller->outputBounds());
     m_node->startRemoval(int(m_controller->desks().size()), m_deskToRemove, m_endingDesk,
                          std::move(still), std::move(outputs), m_controller->referenceWidth());
     return m_node->isActive();

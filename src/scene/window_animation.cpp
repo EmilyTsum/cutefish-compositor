@@ -149,6 +149,8 @@ WindowAnimation::Sample WindowAnimation::sample(Type type, const base::RectF &fr
 
 WindowAnimation::Sample WindowAnimation::current() const
 {
+    if (m_externalSample)
+        return *m_externalSample;
     double length = duration(m_type, m_from, m_to, m_style);
     if (usesGenie())
         length = genieLength();
@@ -178,10 +180,13 @@ WindowAnimation::Sample WindowAnimation::current() const
 
 void WindowAnimation::finish()
 {
+    m_external = false;
     m_running = false;
     m_holding = false;
     m_firstFrame = false;
     m_boundsContentReady = true;
+    m_textureReusable = false;
+    m_directBackdrop = false;
     m_oldTexture.reset();
     m_landingTexture.reset();
     m_snapshot = nullptr;
@@ -219,6 +224,7 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
         skip(type);
         return;
     }
+    m_external = false;
     const bool interrupted = m_running;
     const Sample previous = interrupted ? m_presented : Sample {from, 1, 0};
     m_from = interrupted ? previous.bounds : base::RectF(from);
@@ -393,20 +399,21 @@ bool WindowAnimation::morphsExterior() const
         return visual.mode != WindowVisualMode::PreserveClient && visual.outlinePath.isEmpty()
                 && visual.outlineShape.bounds.isEmpty() && !visual.shape.bounds.isEmpty();
     };
-    return m_running && m_type == Type::Bounds && m_oldTexture && plain(m_visual)
+    return (m_externalSample || (m_running && m_type == Type::Bounds)) && m_oldTexture && plain(m_visual)
             && plain(m_oldVisual);
 }
 
 double WindowAnimation::morphedRadius(const Sample &sample) const
 {
     const double from = m_oldVisual.shape.radius;
-    return from + (m_visual.shape.radius - from) * accel20Decel60(sample.progress);
+    const double eased = m_externalSample ? sample.progress : accel20Decel60(sample.progress);
+    return from + (m_visual.shape.radius - from) * eased;
 }
 
 void WindowAnimation::drawExteriorMorph(render::Renderer &renderer, const Sample &value,
                                         float blend) const
 {
-    const float progress = accel20Decel60(value.progress);
+    const float progress = m_externalSample ? float(value.progress) : float(accel20Decel60(value.progress));
     const bool oldExterior = m_oldVisual.drawOutline;
     const bool newExterior = m_visual.drawOutline;
     render::RoundedShape body = transformedShape(m_visual.shape, m_textureBounds, value);
@@ -462,7 +469,7 @@ void WindowAnimation::setBoundsTarget(const base::Rect &bounds)
 
 void WindowAnimation::setBoundsContentReady(bool ready)
 {
-    if (!isCrossFade(m_type) || m_boundsContentReady == ready)
+    if ((!m_external && !isCrossFade(m_type)) || m_boundsContentReady == ready)
         return;
     m_boundsContentReady = ready;
     changed();

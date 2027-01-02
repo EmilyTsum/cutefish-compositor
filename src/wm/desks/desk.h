@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "display/display_types.h"
+
 namespace cutefish::wm {
 
 class DesksController;
@@ -22,13 +24,38 @@ class Window;
 class Desk
 {
 public:
-    explicit Desk(DesksController *controller);
+    enum class Kind {
+        User,
+        Fullscreen,
+    };
+
+    explicit Desk(DesksController *controller,
+                  display::DisplayId outputId = {},
+                  Kind kind = Kind::User);
     Desk(const Desk &) = delete;
     Desk &operator=(const Desk &) = delete;
     ~Desk();
 
     // Stable for the desk's lifetime and never reused.
     uint32_t id() const { return m_id; }
+
+    Kind kind() const { return m_kind; }
+    bool isFullscreen() const { return m_kind == Kind::Fullscreen; }
+    const display::DisplayId &outputId() const { return m_outputId; }
+
+    uint64_t ownerWindowId() const { return m_ownerWindowId; }
+    uint32_t originDeskId() const { return m_originDeskId; }
+    int originIndex() const { return m_originIndex; }
+    uint32_t returnDeskId() const { return m_returnDeskId; }
+
+    void setFullscreenMetadata(uint64_t ownerWindowId, uint32_t originDeskId,
+                               int originIndex, uint32_t returnDeskId = 0)
+    {
+        m_ownerWindowId = ownerWindowId;
+        m_originDeskId = originDeskId;
+        m_originIndex = originIndex;
+        m_returnDeskId = returnDeskId;
+    }
 
     // Transient roots in the order they came; their descendants go wherever the root goes.
     const std::vector<Window *> &windows() const { return m_windows; }
@@ -62,6 +89,12 @@ private:
     std::vector<Window *> m_windows;
     std::string m_name;
     bool m_nameSetByUser = false;
+    display::DisplayId m_outputId;
+    Kind m_kind = Kind::User;
+    uint64_t m_ownerWindowId = 0;
+    uint32_t m_originDeskId = 0;
+    int m_originIndex = -1;
+    uint32_t m_returnDeskId = 0;
     bool m_active = false;
 };
 

@@ -13,8 +13,10 @@
 #include <utility>
 
 #include "base/geometry.h"
+#include "input/seat.h"
 #include "wm/desks/desks_controller.h"
 #include "wm/overview/overview_controller.h"
+#include "wm/window_manager.h"
 
 namespace cutefish::wm {
 
@@ -42,6 +44,11 @@ bool WmGestureHandler::claimGesture(input::Timestamp timestamp, input::GestureTy
         return false;
     m_scroll = {};
     m_scroll.timeMs = milliseconds(timestamp);
+    m_scroll.output = m_desks->windowManager()->primaryOutputId();
+    if (m_desks->windowManager()->seat())
+        m_scroll.output = m_desks->windowManager()->outputIdAt(
+                m_desks->windowManager()->seat()->pointerLocation());
+    m_desks->setCurrentOutput(m_scroll.output);
     // Still claimed, so the client under the pointer does not get it either.
     m_scroll.ignored = m_dragging && m_dragging();
     if (!m_scroll.ignored && m_warmUp)
@@ -54,6 +61,12 @@ void WmGestureHandler::onGestureUpdate(input::Timestamp timestamp,
 {
     if (m_scroll.ignored)
         return;
+    if (!m_desks->desksForOutput(m_scroll.output)) {
+        onGestureEnd(timestamp, true);
+        m_scroll.ignored = true;
+        return;
+    }
+    m_desks->setCurrentOutput(m_scroll.output);
     const double previousTimeMs = std::exchange(m_scroll.timeMs, milliseconds(timestamp));
     const base::PointF delta = update.unacceleratedDelta * kMmPerUnacceleratedUnit;
     m_scroll.scrollX += delta.x();
@@ -119,7 +132,10 @@ double WmGestureHandler::catchUp(double delta)
 
 void WmGestureHandler::onGestureEnd(input::Timestamp timestamp, bool)
 {
-    const bool horizontal = m_scroll.horizontalContinuousGestureStarted;
+    const bool horizontal = m_scroll.horizontalContinuousGestureStarted
+            && m_desks->desksForOutput(m_scroll.output);
+    if (horizontal)
+        m_desks->setCurrentOutput(m_scroll.output);
     const bool vertical = m_scroll.verticalContinuousGestureStarted;
     m_scroll = {};
     if (horizontal)

@@ -318,14 +318,10 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
 
     m_overviewNode = static_cast<scene::OverviewNode *>(
             m_surfaceContainer->addChild(std::make_unique<scene::OverviewNode>()));
-    m_deskSwitchNode = static_cast<scene::DeskSwitchNode *>(
-            m_surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>()));
     m_windowMoveNode = static_cast<scene::SlideOutNode *>(
             m_surfaceContainer->addChild(std::make_unique<scene::SlideOutNode>()));
     m_overviewBarNode = static_cast<scene::OverviewDeskBarNode *>(m_surfaceContainer->addChild(
             std::make_unique<scene::OverviewDeskBarNode>(m_overviewNode)));
-    m_windowManager.setDeskOverlays(
-            {m_overviewNode, m_deskSwitchNode, m_windowMoveNode, m_overviewBarNode});
     const auto paintText = [this](const std::string &text, int pixelSize, const render::Color &color,
                                   double density, int maxWidth) {
         decoration::TextRenderer &renderer = m_decorationTheme.textRenderer();
@@ -344,12 +340,29 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
     m_overviewNode->setAccentColor(m_decorationTheme.visualStyle().accent);
     m_overviewNode->setWindowFrame(decoration::overviewWindowFrame(&m_decorationTheme));
     wm::DesksController *desks = m_windowManager.desks();
-    desks->setSwitchNode(m_deskSwitchNode);
+    const auto rebuildOverlays = [this, desks] {
+        std::vector<scene::Node *> overlays {m_overviewNode};
+        for (auto *node : m_deskSwitchNodes)
+            m_surfaceContainer->removeChild(node);
+        m_deskSwitchNodes.clear();
+        for (const auto &[id, state] : desks->outputDesks()) {
+            auto node = std::make_unique<scene::DeskSwitchNode>();
+            state->switchNode = node.get();
+            m_deskSwitchNodes.push_back(node.get());
+            overlays.push_back(m_surfaceContainer->addChild(std::move(node)));
+        }
+        overlays.push_back(m_windowMoveNode);
+        overlays.push_back(m_overviewBarNode);
+        m_windowManager.setDeskOverlays(std::move(overlays));
+    };
+    desks->setOverlaysChanged(rebuildOverlays);
+    rebuildOverlays();
     desks->setWindowMoveNode(m_windowMoveNode);
     desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
         scene::DeskSwitchNode::Frames frames;
         if (m_displayRuntime) {
-            for (auto &[name, texture] : m_displayRuntime->captureOutputs(paint))
+            const auto &output = m_windowManager.desks()->currentOutput();
+            for (auto &[name, texture] : m_displayRuntime->captureOutputs(paint, output))
                 frames.emplace(name, std::move(texture));
         }
         return frames;

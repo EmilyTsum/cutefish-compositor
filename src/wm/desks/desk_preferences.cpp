@@ -14,15 +14,16 @@
 #include "base/auto_reset.h"
 #include "core/preferences.h"
 #include "wm/desks/desk.h"
+#include "wm/window_manager.h"
 
 namespace cutefish::wm {
 
 namespace {
 
-const char kCount[] = "Desks/Count";
-const char kActive[] = "Desks/Active";
-// One entry per desk, empty for a desk with its default name.
-const char kNames[] = "Desks/Names";
+std::string displayPrefix(const DesksController::OutputDesks &state)
+{
+    return state.persistentKey.empty() ? "Desks/" : "Desks/Displays/" + state.persistentKey + "/";
+}
 
 } // namespace
 
@@ -46,29 +47,74 @@ DeskPreferences::~DeskPreferences()
 
 void DeskPreferences::restore()
 {
-    const base::AutoReset restoring(m_restoring, true);
-    const int count = std::clamp(int(m_settings.intValue(kCount, 1)), 1, DesksController::kMaxDesks);
-    const std::vector<std::string> names = m_settings.stringListValue(kNames);
-    while (int(m_desks->desks().size()) < count)
-        m_desks->newDesk(DesksCreationRemovalSource::DesksRestore);
-    for (int index = 0; index < count && index < int(names.size()); ++index) {
-        if (!names[index].empty())
-            m_desks->setDeskName(m_desks->deskAt(index), names[index]);
+    const auto selected = m_desks->currentOutput();
+    const auto primary = m_desks->windowManager()->primaryOutputId();
+    const bool migrate = primary.isValid() && m_settings.contains("Desks/Count");
+    {
+        const base::AutoReset restoring(m_restoring, true);
+        for (const auto &[id, state] : m_desks->outputDesks()) {
+            if (state->restored)
+                continue;
+            state->restored = id.isValid();
+            std::string prefix = displayPrefix(*state);
+            if (!m_settings.contains(prefix + "Count") && migrate && id == primary)
+                prefix = "Desks/";
+            if (!m_settings.contains(prefix + "Count"))
+                continue;
+            m_desks->setCurrentOutput(id);
+            const int count = int(std::clamp<int64_t>(m_settings.intValue(prefix + "Count", 1),
+                                                       1, DesksController::kMaxDesks));
+            const auto names = m_settings.stringListValue(prefix + "Names");
+            for (int i = 0; i < count; ++i) {
+                Desk *desk = m_desks->userDeskAt(i);
+                if (!desk)
+                    desk = m_desks->newDesk(DesksCreationRemovalSource::DesksRestore);
+                if (i < int(names.size()))
+                    m_desks->setDeskName(desk, names[i]);
+            }
+            if (Desk *active = m_desks->userDeskAt(int(m_settings.intValue(prefix + "Active", 0))))
+                m_desks->activateDesk(active, DesksSwitchSource::DeskRestored);
+        }
+        m_desks->setCurrentOutput(selected);
     }
-    if (Desk *active = m_desks->deskAt(int(m_settings.intValue(kActive, 0))))
-        m_desks->activateDesk(active, DesksSwitchSource::DeskRestored);
+    if (migrate) {
+        m_settings.remove("Desks/Count");
+        m_settings.remove("Desks/Active");
+        m_settings.remove("Desks/Names");
+        save();
+    }
+}
+
+void DeskPreferences::onDeskOutputsChanged()
+{
+    restore();
+    save();
 }
 
 void DeskPreferences::save()
 {
     if (m_restoring)
         return;
-    std::vector<std::string> names;
-    for (const auto &desk : m_desks->desks())
-        names.push_back(desk->isNameSetByUser() ? desk->name() : std::string());
-    m_settings.setValue(kCount, int(m_desks->desks().size()));
-    m_settings.setValue(kActive, m_desks->activeDeskIndex());
-    m_settings.setValue(kNames, names);
+    const auto saveSet = [this](const std::string &prefix,
+                                const std::vector<std::unique_ptr<Desk>> &desks, Desk *active) {
+        std::vector<std::string> names;
+        int activeIndex = 0;
+        int userIndex = 0;
+        for (const auto &desk : desks) {
+            if (desk->isFullscreen())
+                continue;
+            if (desk.get() == active)
+                activeIndex = userIndex;
+            names.push_back(desk->isNameSetByUser() ? desk->name() : std::string());
+            ++userIndex;
+        }
+        m_settings.setValue(prefix + "Count", int(names.size()));
+        m_settings.setValue(prefix + "Active", activeIndex);
+        m_settings.setValue(prefix + "Names", names);
+    };
+
+    for (const auto &[id, state] : m_desks->outputDesks())
+        saveSet(displayPrefix(*state), state->desks, state->lastActiveUserDesk);
     m_settings.sync();
 }
 

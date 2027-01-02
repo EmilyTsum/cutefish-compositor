@@ -8,6 +8,8 @@
 
 #include "scene/window_animation.h"
 #include "wm/activation.h"
+#include "wm/desks/desk.h"
+#include "wm/desks/desks_controller.h"
 #include "wm/effect_preferences.h"
 #include "wm/placement.h"
 #include "wm/window.h"
@@ -75,6 +77,22 @@ bool canRestoreState(WindowStateType current, WindowStateType previous)
 
 constexpr int kMaximizedWindowInset = 10;
 
+base::Rect fullscreenRestoreWorkArea(const Window *window)
+{
+    WindowManager *manager = window->manager();
+    const DesksController *desks = manager->desks();
+    const Desk *space = desks->deskOf(window);
+    if (!space || !space->isFullscreen())
+        return {};
+    const Desk *origin = desks->deskById(space->originDeskId());
+    const display::DisplayId output =
+            origin && !origin->isFullscreen() ? origin->outputId() : space->outputId();
+    const auto *state = desks->desksForOutput(output);
+    if (!state || state->bounds.isEmpty())
+        return {};
+    return manager->workAreaForOutput(state->bounds);
+}
+
 } // namespace
 
 WindowState::WindowState(Window *window)
@@ -91,9 +109,11 @@ void WindowState::saveCurrentBoundsForRestore()
 
 bool WindowState::canSnap() const
 {
+    base::Rect workArea = isFullscreen() ? fullscreenRestoreWorkArea(m_window) : base::Rect();
+    if (workArea.isEmpty())
+        workArea = m_window->manager()->workAreaFor(m_window);
     return m_window->isResizable()
-            && canSnapSize(m_window->minimumOuterSize(),
-                           m_window->manager()->workAreaFor(m_window));
+            && canSnapSize(m_window->minimumOuterSize(), workArea);
 }
 
 WindowStateType WindowState::restoreStateType() const
@@ -167,6 +187,16 @@ void WindowState::enterState(WindowStateType next)
 
     const WindowStateType previous = m_type;
     const base::Rect previousBounds = m_window->bounds();
+    const bool fullscreenTransition = (next == WindowStateType::Fullscreen
+                                       || previous == WindowStateType::Fullscreen)
+            && !m_window->isPopup() && !m_window->transientParent();
+
+    if (fullscreenTransition) {
+        const bool animate = !m_window->manager()->addingWindow(m_window)
+                && next != WindowStateType::Minimized && previous != WindowStateType::Minimized;
+        m_window->manager()->desks()->prepareFullscreenTransition(
+                m_window, next == WindowStateType::Fullscreen, animate);
+    }
 
     if (previous == WindowStateType::Normal)
         saveCurrentBoundsForRestore();
@@ -233,7 +263,7 @@ void WindowState::enterState(WindowStateType next)
             requestMinimizedSnapshot(animation);
         } else if (previous == WindowStateType::Minimized) {
             animation->start(Type::Restore, target, m_window->bounds());
-        } else if (previousBounds != m_window->bounds()) {
+        } else if (!fullscreenTransition && previousBounds != m_window->bounds()) {
             animation->start(Type::Bounds, previousBounds, m_window->bounds());
         }
         if (dock)
@@ -255,6 +285,10 @@ void WindowState::enterState(WindowStateType next)
         if (m_window->hasObserver(observer))
             observer->onWindowStateTypeChanged(m_window, previous);
     }
+
+    if (fullscreenTransition)
+        m_window->manager()->desks()->commitFullscreenTransition(
+                m_window, next == WindowStateType::Fullscreen);
 }
 
 void WindowState::updateMinimizeTarget()
@@ -302,7 +336,11 @@ void WindowState::updateRestoreHistory(WindowStateType previous)
 void WindowState::updateBoundsFromState(WindowStateType previous)
 {
     WindowManager *manager = m_window->manager();
-    const base::Rect workArea = manager->workAreaFor(m_window);
+    base::Rect workArea = previous == WindowStateType::Fullscreen
+            ? fullscreenRestoreWorkArea(m_window)
+            : base::Rect();
+    if (workArea.isEmpty())
+        workArea = manager->workAreaFor(m_window);
 
     switch (m_type) {
     case WindowStateType::Normal: {
@@ -317,6 +355,11 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
                 bounds = normalWorkArea.adjusted(kMaximizedWindowInset, kMaximizedWindowInset,
                                                  -kMaximizedWindowInset, -kMaximizedWindowInset);
             }
+        } else if (previous == WindowStateType::Fullscreen && !normalWorkArea.isEmpty()
+                   && !normalWorkArea.intersects(bounds)) {
+            bounds = base::Rect(normalWorkArea.topLeft(),
+                                base::Size(std::min(bounds.width(), normalWorkArea.width()),
+                                           std::min(bounds.height(), normalWorkArea.height())));
         }
         adjustBoundsToEnsureMinimumVisibility(manager->visibleAreaFor(m_window, bounds), &bounds,
                                               normalWorkArea, m_window->isResizable());

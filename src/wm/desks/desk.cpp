@@ -8,6 +8,7 @@
 #include "wm/desks/desk.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "wm/desks/desks_controller.h"
 #include "wm/mru_window_tracker.h"
@@ -27,9 +28,11 @@ uint32_t nextDeskId()
 
 } // namespace
 
-Desk::Desk(DesksController *controller)
+Desk::Desk(DesksController *controller, display::DisplayId outputId, Kind kind)
     : m_controller(controller)
     , m_id(nextDeskId())
+    , m_outputId(std::move(outputId))
+    , m_kind(kind)
 {
 }
 

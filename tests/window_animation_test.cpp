@@ -780,6 +780,22 @@ TEST_F(BlurredSnapshot, IsKeptWhileNothingItsBlurReadsIsDrawnAgain)
     EXPECT_EQ(renderer.lastRepaint, sampled);
 }
 
+TEST_F(BlurredSnapshot, ExternalTransitionRefreshesLiveBlurBackdrop)
+{
+    const int blursBefore = renderer.blurs;
+    // Backdrop change switches the settled window to direct live-blur rendering,
+    // leaving the cached snapshot with a stale backdrop.
+    renderer.repainted = base::Rect(160, 110, 10, 10);
+    scene.render(renderer);
+    ASSERT_EQ(renderer.captures, captures);
+    ASSERT_EQ(renderer.blurs, blursBefore + 1);
+
+    renderer.repainted.reset();
+    ASSERT_TRUE(window->beginExternalTransition(renderer));
+    EXPECT_EQ(renderer.captures, captures + 1);
+    EXPECT_EQ(renderer.blurs, blursBefore + 2);
+}
+
 TEST_F(BlurredSnapshot, OpaqueBackdropKeepsSnapshotThroughUnderlyingRepaints)
 {
     render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
@@ -1995,4 +2011,33 @@ TEST(WindowAnimation, ALaunchpadKeepsWhatLiesUnderItWhileItAnimates)
     window->setColor({0, 0, 0, 1});
     scene.render(renderer);
     EXPECT_EQ(fills(), 2);
+}
+
+TEST(WindowAnimation, ExternalTransitionHoldsThePresentedTextureUntilDriven)
+{
+    SnapshotRenderer renderer;
+    Animation layer;
+    layer.setGeometry({100, 100, 400, 300});
+    layer.finish();
+    layer.setOpacity(.75f);
+    ASSERT_TRUE(layer.beginExternalTransition(renderer));
+    layer.setBoundsContentReady(false);
+    EXPECT_TRUE(layer.isWaitingForBoundsContent());
+    layer.setGeometry({0, 0, 1000, 800});
+    renderer.calls.clear();
+    layer.render(renderer);
+    EXPECT_TRUE(renderer.calls.empty());
+    layer.renderExternalTransition(renderer, 0);
+    ASSERT_FALSE(renderer.calls.empty());
+    EXPECT_FLOAT_EQ(.75f, renderer.calls.back().alpha);
+    const double width = renderer.lastTarget.width();
+    layer.setBoundsContentReady(true);
+    renderer.calls.clear();
+    layer.renderExternalTransition(renderer, .5);
+    EXPECT_GT(renderer.lastTarget.width(), width);
+    EXPECT_FALSE(layer.isRunning());
+    EXPECT_TRUE(layer.externallyDriven());
+    layer.finish();
+    EXPECT_FALSE(layer.externallyDriven());
+    EXPECT_FALSE(layer.isWaitingForBoundsContent());
 }

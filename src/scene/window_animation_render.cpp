@@ -129,7 +129,7 @@ bool WindowAnimation::redrawsSubtree(const base::Rect &viewport, double scale) c
 
 bool WindowAnimation::settled() const
 {
-    return !animating() && m_type != Type::Minimize && m_opacity >= 1 && !presentedScaled()
+    return !m_external && !animating() && m_type != Type::Minimize && m_opacity >= 1 && !presentedScaled()
             && !m_presentedAt;
 }
 
@@ -407,8 +407,82 @@ void WindowAnimation::drawPresentedBlurs(render::Renderer &renderer, const Sampl
     visit(*this);
 }
 
+bool WindowAnimation::beginExternalTransition(render::Renderer &renderer)
+{
+    if (m_external)
+        return true;
+    if (m_firstFrame)
+        finish();
+    // Direct scanout and live blur can leave the texture cache empty or stale.
+    // Force a snapshot while the source geometry and visual are still intact.
+    const Sample shown = m_running ? m_presented : Sample {absoluteGeometry(), 1, 0};
+    const bool needsSnapshot = !m_texture
+            || (!m_running
+                && (!m_textureReusable || m_directBackdrop
+                    || (m_textureBlurSuppressed && !renderer.suppressBackgroundBlur
+                        && hasBackgroundBlurs())));
+    if (needsSnapshot) {
+        for (const Node *child : children()) {
+            if (const auto *visual = dynamic_cast<const WindowVisualNode *>(child))
+                m_visual = visual->state();
+        }
+        const base::Rect coverage = textureCoverage();
+        const uint64_t backdropScope = renderer.backdropScope;
+        if (!renderer.renderToTexture(m_texture, coverage, {}, [&] {
+                renderer.backdropScope = backdropScope;
+                const bool suppressed = renderer.suppressWindowOutlines;
+                const bool revealed = renderer.revealHiddenSurfaces;
+                renderer.suppressWindowOutlines = true;
+                renderer.revealHiddenSurfaces = false;
+                renderSubtree(renderer);
+                renderer.revealHiddenSurfaces = revealed;
+                renderer.suppressWindowOutlines = suppressed;
+            }))
+            return false;
+        m_texture->label = "window snapshot";
+        m_coverage = coverage;
+        m_textureBounds = absoluteGeometry();
+    }
+    if (!m_texture)
+        return false;
+    finish();
+    m_oldTexture = std::move(m_texture);
+    m_oldCoverage = m_coverage;
+    m_oldBounds = m_textureBounds;
+    m_oldVisual = m_visual;
+    m_from = shown.bounds;
+    m_startOpacity = shown.opacity;
+    m_textureReusable = false;
+    m_stashedTexture.reset();
+    m_external = true;
+    return true;
+}
+
+void WindowAnimation::renderExternalTransition(render::Renderer &renderer, double progress) const
+{
+    if (!m_external)
+        return;
+    const double t = std::clamp(progress, 0.0, 1.0);
+    const base::RectF to = absoluteGeometry();
+    const base::RectF bounds(m_from.topLeft() + (to.topLeft() - m_from.topLeft()) * t,
+                             m_from.size() + (to.size() - m_from.size()) * t);
+    const Sample sample {bounds, float(m_startOpacity + (1 - m_startOpacity) * t), t};
+    if (t == 0 && m_oldTexture) {
+        Sample held = sample;
+        held.opacity *= m_opacity;
+        draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, held);
+        outline(renderer, m_oldVisual, m_oldBounds, held);
+        return;
+    }
+    m_externalSample = sample;
+    render(renderer);
+    m_externalSample.reset();
+}
+
 void WindowAnimation::render(render::Renderer &renderer) const
 {
+    if (m_external && !m_externalSample)
+        return;
     if ((!isVisible() && m_type != Type::Minimize && !m_closing && !m_presentedAt) || isRetired())
         return;
     // Sampled per output frame, not per draw.
@@ -449,7 +523,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
         m_started += now() - m_firstStepAt - renderer.framePeriod;
     }
 
-    const bool frozen = (m_closing || m_type == Type::Minimize) && !isPresentedHidden();
+    const bool frozen = !m_external && (m_closing || m_type == Type::Minimize) && !isPresentedHidden();
     if (frozen && !m_texture) {
         m_snapshot = nullptr;
         m_landingSnapshot = nullptr;
@@ -584,7 +658,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
     if (m_snapshot && m_type == Type::Minimize && !m_presentedAt)
         readSnapshot(renderer);
 
-    Sample value = (m_running || m_holding) && !isPresentedHidden()
+    Sample value = (m_externalSample || m_running || m_holding) && !isPresentedHidden()
             ? current()
             : Sample {absoluteGeometry(), 1, 1};
     if (!m_presentedAt)
@@ -630,7 +704,8 @@ void WindowAnimation::render(render::Renderer &renderer) const
         renderer.drawTextureF(m_landingTexture.get(), value.bounds, value.opacity);
     } else if (!frozen || m_running || m_holding) {
         const double dissolved = std::min(value.progress / kCrossFadeContentShare, 1.0);
-        const float blend = m_running && isCrossFade(m_type) ? 1 - std::pow(1 - dissolved, 2) : 1;
+        const float blend = m_externalSample ? float(value.progress)
+                : m_running && isCrossFade(m_type) ? 1 - std::pow(1 - dissolved, 2) : 1;
         const float exterior = exteriorOpacity(value);
         if (m_presentedAt) {
             drawPresented(renderer, value);

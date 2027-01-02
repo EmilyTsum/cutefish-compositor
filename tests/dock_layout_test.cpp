@@ -878,3 +878,38 @@ TEST_F(DockLayoutTest, OnlyTheActiveFullscreenWindowIsPushedAndOnlyByTheBar)
 }
 
 } // namespace
+
+TEST_F(DockLayoutTest, FullscreenDockPolicySurvivesFocusOnAnotherDisplay)
+{
+    display::DisplaySnapshot panel;
+    panel.sessionId = display::DisplayId("internal");
+    panel.persistentKey = panel.portKey = panel.connectorName = "eDP-1";
+    panel.devicePath = "/dev/dri/card7";
+    panel.physicalSizeMm = {300, 200};
+    panel.modes = {{kOutput.size(), 60000, 148500, 1100, 850, 0, "mode", true}};
+    auto external = panel;
+    external.sessionId = display::DisplayId("external");
+    external.persistentKey = external.portKey = external.connectorName = "DP-1";
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1, {panel, external}}));
+    const auto right = kOutput.translated(1000, 0);
+    display::LogicalDisplay first {panel.sessionId, {panel.sessionId}, "internal", kOutput,
+                                    kOutput, {}, display::DisplayRotation::Normal, true,
+                                    {34, 20, 420, 580, 980}};
+    display::LogicalDisplay second {external.sessionId, {external.sessionId}, "external",
+                                     right, right};
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 1, {}, {first, second}, {}}));
+    manager.setDisplayManager(&displays);
+    Window *owner = makeWindow({100, 100, 300, 200});
+    Window *other = makeWindow({1100, 100, 300, 200});
+    owner->activate();
+    owner->setFullscreen(true);
+    other->activate();
+    EXPECT_TRUE(other->isActive());
+    EXPECT_TRUE(manager.hasNotchBar(kOutput));
+    EXPECT_EQ(WorkspaceState::Fullscreen, layout.workspaceStateFor(kOutput));
+    EXPECT_EQ(WorkspaceState::Default, layout.workspaceStateFor(right));
+    EXPECT_FALSE(isShown());
+    owner->setFullscreen(false);
+    EXPECT_FALSE(manager.hasNotchBar(kOutput));
+    EXPECT_TRUE(other->isActive());
+}

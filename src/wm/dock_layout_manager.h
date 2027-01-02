@@ -118,7 +118,6 @@ private:
     DockAutoHideState computeAutoHideState(const Window *dock, const Dock &entry,
                                            const base::Rect &output, bool revealing) const;
     bool isAwayForSession() const { return m_sessionStarting || m_sessionEnding; }
-    const Window *topmostWindowFor(const base::Rect &output) const;
     Window *fullscreenWindowFor(const base::Rect &output) const;
     bool fullscreenCapturesPointer(const base::Rect &output) const;
     bool isTopBar(const Window *dock, const Dock &entry, const base::Rect &output) const;

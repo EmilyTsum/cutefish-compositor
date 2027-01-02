@@ -270,7 +270,7 @@ private:
     std::vector<base::Subscription> m_inputSubscriptions;
     std::unique_ptr<wm::DemoController> m_demoController;
     // Drawn inside the surface container, above the desks' windows.
-    scene::DeskSwitchNode *m_deskSwitchNode = nullptr;
+    std::vector<scene::DeskSwitchNode *> m_deskSwitchNodes;
     scene::SlideOutNode *m_windowMoveNode = nullptr;
     scene::OverviewNode *m_overviewNode = nullptr;
     scene::OverviewDeskBarNode *m_overviewBarNode = nullptr;
