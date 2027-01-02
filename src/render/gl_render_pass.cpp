@@ -578,8 +578,13 @@ int GlRenderPass::maxTextureSize()
 
 bool GlRenderPass::generateLinearMipmaps(GlTexture *target)
 {
-    if (!m_context->glVersion().starts_with("OpenGL ES 3")
-        || target->format() == PixelFormat::Rgba16f)
+    if (!m_context->glVersion().starts_with("OpenGL ES 3"))
+        return false;
+    // Linear-light textures (e.g. FP16 HDR) are already averaged linearly by
+    // glGenerateMipmap(). Only non-linear sRGB/Gamma22 textures (including
+    // wide-gamut Display P3 SDR stored in Rgba16f) need EOTF/OETF mipmapping.
+    const auto tf = target->colorDescription.transferFunction;
+    if (tf != core::TransferFunction::Srgb && tf != core::TransferFunction::Gamma22)
         return false;
     if (!m_mipmapProgram && !m_mipmapProgramFailed) {
         const std::string fragment =
@@ -662,6 +667,7 @@ bool GlRenderPass::generateLinearMipmaps(GlTexture *target)
     glVertexAttribPointer(GlProgram::kPositionAttribute, 2, GL_FLOAT, GL_FALSE, 0, kQuad);
     glEnableVertexAttribArray(GlProgram::kPositionAttribute);
 
+    const bool fp16 = target->format() == PixelFormat::Rgba16f;
     bool ok = true;
     int srcW = baseW;
     int srcH = baseH;
@@ -672,8 +678,8 @@ bool GlRenderPass::generateLinearMipmaps(GlTexture *target)
         // Allocate destination mip level, then restrict sampling strictly to the
         // previous level so reading srcLevel while writing dstLevel has no
         // GLES 3.0 rendering feedback loop (spec section 4.4.3.1).
-        glTexImage2D(GL_TEXTURE_2D, dstLevel, GL_RGBA, dstW, dstH, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                     nullptr);
+        glTexImage2D(GL_TEXTURE_2D, dstLevel, fp16 ? GL_RGBA16F : GL_RGBA, dstW, dstH, 0, GL_RGBA,
+                     fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, dstLevel - 1);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, dstLevel - 1);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);

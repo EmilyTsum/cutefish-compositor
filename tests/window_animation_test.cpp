@@ -2192,3 +2192,39 @@ TEST(WindowAnimation, EnteringFullscreenCapturesUnclippedCornersAndMorphsSmoothl
     EXPECT_FALSE(renderer.clips[2].excluded);
     EXPECT_NEAR(6.0, renderer.clips[2].radius, 1e-6);
 }
+
+TEST(WindowAnimation, CachedSnapshotInvalidatesWhenOutputColorDescriptionChanges)
+{
+    const base::Rect screen(0, 0, 1000, 800);
+    scene::Scene scene;
+    scene.setSize(screen.size());
+    SnapshotRenderer renderer;
+    auto *node = static_cast<Animation *>(scene.root()->addChild(std::make_unique<Animation>()));
+    node->setGeometry({100, 100, 200, 100});
+    auto *child = static_cast<scene::ColorNode *>(node->addChild(
+            std::make_unique<scene::ColorNode>(render::Color {1, 0, 0, 1})));
+    child->setGeometry({0, 0, 200, 100});
+    node->finish();
+
+    const auto sdr = core::ColorDescription::displayP3();
+    auto hdr = core::ColorDescription::bt2020();
+    hdr.transferFunction = core::TransferFunction::Linear;
+    hdr.referenceLuminance = 100.0f;
+    hdr.maxLuminance = 400.0f;
+
+    renderer.setOutputContext({"out", screen, screen.size(), 1, 0, 1, {}, sdr});
+    scene.render(renderer);
+    EXPECT_EQ(countKind(renderer, "fill"), 1);
+
+    // Same SDR color description reuses the cached snapshot without repainting child.
+    renderer.calls.clear();
+    renderer.setOutputContext({"out", screen, screen.size(), 1, 0, 2, {}, sdr});
+    scene.render(renderer);
+    EXPECT_EQ(countKind(renderer, "fill"), 0);
+
+    // Switching output encoding to HDR invalidates the cached snapshot and repaints.
+    renderer.calls.clear();
+    renderer.setOutputContext({"out", screen, screen.size(), 1, 0, 3, {}, hdr});
+    scene.render(renderer);
+    EXPECT_EQ(countKind(renderer, "fill"), 1);
+}

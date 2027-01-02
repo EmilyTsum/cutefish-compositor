@@ -27,8 +27,11 @@
 #include "input/pointer_delegate.h"
 #include "input/seat.h"
 #include "loop_test_util.h"
+#include "scene/overview_node.h"
 #include "scene/scene.h"
 #include "scene/screen_transition_node.h"
+#include "scene/surface_node.h"
+#include "scene/window_animation.h"
 #include "session/session_controller.h"
 #include "shm_test_util.h"
 #include "wayland/protocols/wl_output.h"
@@ -1373,4 +1376,56 @@ TEST_F(DisplayRuntimeTest, MirroredSecureBarrierWaitsForEveryPhysicalDestination
     EXPECT_EQ(session.state(), session::SessionState::Locking);
     session.notifyOutputPresented(second.displayId);
     EXPECT_EQ(session.state(), session::SessionState::Locked);
+}
+
+TEST(DisplayRuntimeHdrVisibility, DetectsHdrSurfaceInsideOverviewAndDeskBar)
+{
+    const base::Rect viewport(0, 0, 1920, 1080);
+    scene::Scene scene;
+    scene.setSize(viewport.size());
+
+    auto *window = static_cast<scene::WindowAnimation *>(
+            scene.root()->addChild(std::make_unique<scene::WindowAnimation>()));
+    window->setGeometry(base::Rect(100, 100, 800, 600));
+    auto *surface = static_cast<scene::SurfaceNode *>(
+            window->addChild(std::make_unique<scene::SurfaceNode>()));
+    surface->setGeometry(base::Rect(0, 0, 800, 600));
+    auto hdrColor = core::ColorDescription::bt2020();
+    hdrColor.transferFunction = core::TransferFunction::St2084Pq;
+    surface->setColorDescription(hdrColor);
+
+    // Simulate a window on an inactive Space: hidden in the live scene tree.
+    window->setVisible(false);
+    surface->setHiddenWithWindow(true);
+    surface->setVisible(false);
+    EXPECT_FALSE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+
+    auto *overview = static_cast<scene::OverviewNode *>(
+            scene.root()->addChild(std::make_unique<scene::OverviewNode>()));
+    overview->setGeometry(viewport);
+    auto *deskBar = static_cast<scene::OverviewDeskBarNode *>(
+            scene.root()->addChild(std::make_unique<scene::OverviewDeskBarNode>(overview)));
+    deskBar->setGeometry(viewport);
+
+    scene::OverviewDeskBarNode::Bar bar;
+    bar.output = viewport;
+    bar.bounds = base::RectF(0, 0, 1920, 120);
+    deskBar->setBars({bar});
+    deskBar->setContent({}, {{1, {window}}});
+
+    // Overview inactive: hidden Space HDR window is not visible.
+    EXPECT_FALSE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+
+    // Overview active: DeskBar thumbnail shows the inactive Space's HDR window.
+    overview->jumpTo(1);
+    EXPECT_TRUE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+
+    // Even without DeskBar content, an HDR item in OverviewNode keeps HDR active.
+    deskBar->setContent({}, {});
+    EXPECT_FALSE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
+    scene::OverviewNode::Item item;
+    item.windows = {window};
+    item.to = base::RectF(200, 200, 400, 300);
+    overview->setItems({item}, false);
+    EXPECT_TRUE(display::DisplayRuntime::visibleHdrContent(scene.root(), viewport));
 }

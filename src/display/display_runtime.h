@@ -90,6 +90,8 @@ public:
         return state != powerStates.end() && state->second != NativeDisplayDelegate::PowerState::On;
     }
 
+    static bool visibleHdrContent(const scene::Node *node, const base::Rect &viewport);
+
     std::function<void()> lockRequested;
     // A rotation's transition waits for it as for the desktop window.
     std::function<bool()> backgroundReady;

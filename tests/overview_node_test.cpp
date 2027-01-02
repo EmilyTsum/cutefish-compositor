@@ -1035,3 +1035,53 @@ TEST(OverviewNode, FullscreenDeskPreviewSkipsWallpaperBackdrop)
     EXPECT_EQ(0, countFills(desk2Rect, 0.0f, 1.0f, 1.0f));
     EXPECT_GE(countFills(desk2Rect, 0.0f, 0.0f, 0.0f), 1);
 }
+
+TEST(OverviewNode, DeskBarPreviewRegeneratesWhenOutputColorDescriptionChanges)
+{
+    Fixture f;
+    class CountingPreviewRenderer : public PreviewRenderer
+    {
+    public:
+        bool renderToTexture(std::unique_ptr<render::Texture> &texture, const base::Rect &bounds,
+                             const std::function<void()> &paint) override
+        {
+            if (bounds.size() == base::Size(100, 60))
+                ++renders;
+            return PreviewRenderer::renderToTexture(texture, bounds, paint);
+        }
+        int renders = 0;
+    } renderer;
+
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    f.node->jumpTo(1);
+    deskBar->setBars({bar({barDesk(1, 340, false)}, 560)});
+
+    const auto paintWithColor = [&](const core::ColorDescription &color) {
+        renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}, color});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+        f.now += 16;
+    };
+
+    const auto sdr = core::ColorDescription::displayP3();
+    auto hdr = core::ColorDescription::bt2020();
+    hdr.transferFunction = core::TransferFunction::Linear;
+    hdr.referenceLuminance = 100.0f;
+    hdr.maxLuminance = 263.0f;
+
+    paintWithColor(sdr);
+    EXPECT_EQ(1, renderer.renders);
+    // Same output color description hits the preview cache.
+    paintWithColor(sdr);
+    EXPECT_EQ(1, renderer.renders);
+    // Switching output encoding to HDR invalidates and regenerates the preview.
+    paintWithColor(hdr);
+    EXPECT_EQ(2, renderer.renders);
+    // Same HDR encoding stays cached.
+    paintWithColor(hdr);
+    EXPECT_EQ(2, renderer.renders);
+    // Returning to SDR regenerates again.
+    paintWithColor(sdr);
+    EXPECT_EQ(3, renderer.renders);
+}

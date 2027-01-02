@@ -1039,8 +1039,10 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
     const uint64_t signature = previewSignature(bar, bar.desks[desk].id);
     const bool sameSize = std::abs(preview.bounds.width() - bounds.width()) < 1e-6
             && std::abs(preview.bounds.height() - bounds.height()) < 1e-6;
+    const auto &outputColor = renderer.outputContext().colorDescription;
     if (preview.texture && !preview.stale && preview.signature == signature && sameSize
-        && preview.scale == renderer.rasterScale())
+        && preview.scale == renderer.rasterScale()
+        && preview.colorDescription.effectivelyEquals(outputColor))
         return;
     const base::RectF output(bar.output);
     const base::Rect target = bounds.toEnclosingRect();
@@ -1083,6 +1085,7 @@ void OverviewDeskBarNode::updatePreview(render::Renderer &renderer, const Bar &b
     preview.scale = renderer.rasterScale();
     preview.signature = signature;
     preview.stale = false;
+    preview.colorDescription = outputColor;
 }
 
 void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &desk,
