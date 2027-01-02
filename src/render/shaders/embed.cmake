@@ -1,6 +1,8 @@
 file(WRITE "${OUTPUT}" "#pragma once\n\nnamespace cutefish::render::shaders {\n")
+file(READ "${SOURCE_DIR}/color_management.glsl" color_management)
 foreach(name IN LISTS SHADERS)
     file(READ "${SOURCE_DIR}/${name}.glsl" source)
+    string(REPLACE "#include \"color_management.glsl\"\n" "${color_management}" source "${source}")
     file(APPEND "${OUTPUT}" "inline constexpr char ${name}[] = R\"GLSL(${source})GLSL\";\n")
 endforeach()
 file(APPEND "${OUTPUT}" "}\n")
