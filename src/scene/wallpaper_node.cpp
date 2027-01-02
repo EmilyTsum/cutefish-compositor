@@ -99,6 +99,8 @@ void WallpaperNode::paintInto(render::Renderer &renderer, const base::RectF &tar
 {
     const float scale = renderer.opacityScale;
     if (render::Texture *texture = pictureTexture(renderer)) {
+        if (mapped)
+            renderer.enableTrilinearFiltering(texture);
         renderer.drawTextureF(texture, target, scale);
     } else {
         render::Color color = m_color;

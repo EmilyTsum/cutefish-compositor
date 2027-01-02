@@ -147,6 +147,7 @@ private:
     void dropDesk();
     base::RectF draggedBounds(const base::PointF &location) const;
     void updateNodes(bool animate);
+    void updateBackdrop();
     void updateChrome();
     std::string deskName(int index) const;
     bool canCloseDesk(const Desk *desk) const;

@@ -678,13 +678,27 @@ public:
     {
         if (bounds.size() != base::Size(100, 60))
             return FrameRenderer::renderToTexture(texture, bounds, paint);
+        previewDraws.push_back(bounds);
         paint();
         if (!texture || texture->size() != bounds.size())
             texture = std::make_unique<PreviewTexture>(bounds.size(), previews);
         return true;
     }
 
+    void drawBackgroundBlur(const base::Rect &bounds, int, const base::Rect &,
+                            const render::GlassParams &, const ui::Path &, uint64_t owner) override
+    {
+        blurs.push_back({bounds, owner});
+    }
+
+    struct BlurCall {
+        base::Rect bounds;
+        uint64_t owner = 0;
+    };
+
     int previews = 0;
+    std::vector<base::Rect> previewDraws;
+    std::vector<BlurCall> blurs;
 };
 
 } // namespace
@@ -716,4 +730,169 @@ TEST(OverviewNode, APreviewGoesWithItsDeskAndItsOutput)
     moved.output = base::Rect(0, 0, 1200, 800);
     deskBar->setBars({moved});
     EXPECT_EQ(0, renderer.previews);
+}
+
+TEST(OverviewNode, PreviewsRedrawImmediatelyOnContentDamageAndSkipWhenUnchanged)
+{
+    Fixture f;
+    PreviewRenderer renderer;
+    auto *inactiveWindow = static_cast<scene::WindowAnimation *>(
+            f.container->addChild(std::make_unique<scene::WindowAnimation>([&f] {
+                return double(f.now);
+            })));
+    inactiveWindow->setGeometry(kWindow);
+    inactiveWindow->addChild(std::make_unique<scene::ColorNode>(render::Color {0, 1, 0, 1}))
+            ->setGeometry(base::Rect(base::Point(), kWindow.size()));
+    inactiveWindow->finish();
+    inactiveWindow->setVisible(false);
+
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    const auto paint = [&] {
+        renderer.previewDraws.clear();
+        renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+    };
+
+    f.node->jumpTo(1);
+    DeskBar::Desk active = barDesk(1, 340);
+    active.active = true;
+    DeskBar::Desk inactive = barDesk(2, 450);
+    deskBar->setBars({bar({active, inactive}, 560)});
+    deskBar->setContent({f.desktop}, {{1, {f.window}}, {2, {inactiveWindow}}});
+
+    // Initial frame renders all dirty previews at once (no 1-per-frame pop-in).
+    paint();
+    EXPECT_EQ(2, renderer.previews);
+    EXPECT_EQ(2u, renderer.previewDraws.size());
+
+    // Unchanged frames skip redraws even across long intervals.
+    f.now += 16;
+    paint();
+    EXPECT_TRUE(renderer.previewDraws.empty());
+    f.now += 1000;
+    paint();
+    EXPECT_TRUE(renderer.previewDraws.empty());
+
+    // Active desk window content damage triggers immediate redraw (no 500ms wait).
+    f.window->children().front()->notifyDamage(base::Rect(0, 0, 10, 10));
+    f.now += 16;
+    paint();
+    ASSERT_EQ(1u, renderer.previewDraws.size());
+    EXPECT_EQ(base::Rect(340, 20, 100, 60), renderer.previewDraws[0]);
+
+    // Inactive desk window content damage also triggers immediate redraw.
+    inactiveWindow->children().front()->notifyDamage(base::Rect(0, 0, 10, 10));
+    f.now += 16;
+    paint();
+    ASSERT_EQ(1u, renderer.previewDraws.size());
+    EXPECT_EQ(base::Rect(450, 20, 100, 60), renderer.previewDraws[0]);
+}
+
+TEST(OverviewNode, SetContentOnlyInvalidatesChangedDesks)
+{
+    Fixture f;
+    PreviewRenderer renderer;
+    auto *otherWindow = static_cast<scene::WindowAnimation *>(
+            f.container->addChild(std::make_unique<scene::WindowAnimation>([&f] {
+                return double(f.now);
+            })));
+    otherWindow->setGeometry(kWindow);
+    otherWindow->addChild(std::make_unique<scene::ColorNode>(render::Color {0, 1, 0, 1}))
+            ->setGeometry(base::Rect(base::Point(), kWindow.size()));
+    otherWindow->finish();
+
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    const auto paint = [&] {
+        renderer.previewDraws.clear();
+        renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+        f.now += 16;
+    };
+
+    f.node->jumpTo(1);
+    deskBar->setBars({bar({barDesk(1, 340), barDesk(2, 450)}, 560)});
+    deskBar->setContent({f.desktop}, {{1, {f.window}}, {2, {otherWindow}}});
+    paint();
+    ASSERT_EQ(2u, renderer.previewDraws.size());
+
+    // Only desk 2's window list changes; desk 1 keeps its cached preview.
+    deskBar->setContent({f.desktop}, {{1, {f.window}}, {2, {}}});
+    paint();
+    ASSERT_EQ(1u, renderer.previewDraws.size());
+    EXPECT_EQ(base::Rect(450, 20, 100, 60), renderer.previewDraws[0]);
+
+    // Calling setContent with identical lists invalidates nothing.
+    deskBar->setContent({f.desktop}, {{1, {f.window}}, {2, {}}});
+    paint();
+    EXPECT_TRUE(renderer.previewDraws.empty());
+}
+
+TEST(OverviewNode, DeskBarBackdropBlurLeavesOwnerZeroToReuseScratchTexture)
+{
+    Fixture f;
+    PreviewRenderer renderer;
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    f.node->jumpTo(1);
+
+    const base::Rect secondOutput(1000, 0, 800, 600);
+    Bar first = bar({barDesk(1, 340)}, 450);
+    Bar second = bar({barDesk(2, 1340)}, 1450);
+    second.output = secondOutput;
+    second.bounds = base::RectF(1000, 0, 800, 100);
+    deskBar->setBars({first, second});
+
+    const auto paintOutput = [&](const char *name, const base::Rect &output) {
+        renderer.blurs.clear();
+        renderer.setOutputContext({name, output, output.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+        ASSERT_FALSE(renderer.blurs.empty());
+        EXPECT_EQ(0u, renderer.blurs.back().owner);
+    };
+
+    paintOutput("a", kViewport);
+    paintOutput("b", secondOutput);
+    f.now += 16;
+    paintOutput("a", kViewport);
+    paintOutput("b", secondOutput);
+}
+
+TEST(OverviewNode, DeskBarBackdropBottomInterpolatesSmoothlyOnResize)
+{
+    Fixture f;
+    PreviewRenderer renderer;
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    f.node->jumpTo(1);
+
+    Bar tall = bar({barDesk(1, 340)}, 450);
+    tall.bounds = base::RectF(0, 0, 1000, 120);
+    deskBar->setBars({tall});
+
+    const auto backdropBottom = [&] {
+        renderer.blurs.clear();
+        renderer.setOutputContext({"out", kViewport, kViewport.size(), 1, 0, 0, {}});
+        renderer.frameTime = double(f.now);
+        f.container->render(renderer);
+        return renderer.blurs.empty() ? 0 : renderer.blurs.back().bounds.bottom();
+    };
+
+    EXPECT_EQ(120, backdropBottom());
+
+    Bar shorter = tall;
+    shorter.bounds = base::RectF(0, 0, 1000, 80);
+    deskBar->setBars({shorter});
+
+    f.now += DeskBar::kShiftDurationMs / 2;
+    const int midBottom = backdropBottom();
+    EXPECT_LT(midBottom, 120);
+    EXPECT_GT(midBottom, 80);
+
+    f.now += kSettleMs;
+    EXPECT_EQ(80, backdropBottom());
 }

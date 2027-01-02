@@ -24,6 +24,7 @@
 #include "scene/desk_switch_node.h"
 #include "scene/overview_node.h"
 #include "scene/scene.h"
+#include "scene/wallpaper_node.h"
 #include "scene/window_animation.h"
 #include "shm_test_util.h"
 #include "wm/activation.h"
@@ -872,8 +873,9 @@ TEST_F(OverviewTest, EveryDeskPreviewShowsItsWindows)
     show();
     bar->invalidatePreviews();
     paint();
-    paint();
     EXPECT_TRUE(drewContentOf(there));
+    paint();
+    EXPECT_FALSE(drewContentOf(there));
 }
 
 TEST_F(OverviewTest, ADraggedWindowShrinksOnItsWayToTheBar)
@@ -1693,4 +1695,124 @@ TEST_F(MultiOutputOverviewTest, DraggingAWindowOntoAnotherDisplaysBarDoesNotHigh
     EXPECT_TRUE(overview->bars()[1].newDeskHighlighted);
     click(otherNew);
     EXPECT_EQ(2u, desks->desksForOutput(displayId("b"))->desks.size());
+}
+
+TEST_F(OverviewTest, OverflowingDeskBarStaysWithinRoomAndPreservesAspectRatio)
+{
+    const base::Rect kNarrow(0, 0, 640, 480);
+    manager.setOutputBounds(kNarrow);
+    const double aspect = double(kNarrow.width()) / kNarrow.height();
+    const double minLeft = kNarrow.left() + OverviewController::kMargin;
+    const double maxRight = kNarrow.right() - OverviewController::kMargin;
+
+    for (int i = 1; i < DesksController::kMaxDesks - 1; ++i)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Api));
+    show();
+
+    const auto checkFit = [&] {
+        ASSERT_EQ(1u, overview->bars().size());
+        const auto &bar = overview->bars()[0];
+        ASSERT_FALSE(bar.desks.empty());
+        const double firstLeft = bar.desks.front().bounds.left();
+        const double lastRight = bar.newDesk.isEmpty() ? bar.desks.back().bounds.right()
+                                                       : bar.newDesk.right();
+        EXPECT_GE(firstLeft, minLeft);
+        EXPECT_LE(lastRight, maxRight);
+        for (const auto &desk : bar.desks) {
+            EXPECT_GT(desk.bounds.height(), 0);
+            EXPECT_DOUBLE_EQ(std::round(desk.bounds.height() * aspect), desk.bounds.width());
+        }
+    };
+
+    // 7 desks + new-desk button overflows 640px width.
+    ASSERT_EQ(7u, desks->desks().size());
+    ASSERT_FALSE(overview->bars()[0].newDesk.isEmpty());
+    checkFit();
+
+    // 8 desks (at kMaxDesks, no new-desk button) also overflows 640px width.
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Api));
+    ASSERT_EQ(8u, desks->desks().size());
+    ASSERT_TRUE(overview->bars()[0].newDesk.isEmpty());
+    checkFit();
+}
+
+TEST_F(OverviewTest, OverflowingDeskBarWithManyFullscreenSpacesNeverCollapsesToZero)
+{
+    const base::Rect kNarrow(0, 0, 640, 480);
+    manager.setOutputBounds(kNarrow);
+    const double minLeft = kNarrow.left() + OverviewController::kMargin;
+    const double maxRight = kNarrow.right() - OverviewController::kMargin;
+
+    // 1 user desk + 23 fullscreen spaces = 24 desks, with the new-desk button still shown.
+    for (int i = 0; i < 23; ++i) {
+        Window *window = makeWindow(base::Rect(100, 100, 200, 150));
+        window->setFullscreen(true);
+        desks->activateDesk(desk(0), DesksSwitchSource::ApiSwitch);
+    }
+    show();
+
+    ASSERT_EQ(1u, overview->bars().size());
+    const auto &bar = overview->bars()[0];
+    ASSERT_EQ(24u, bar.desks.size());
+    ASSERT_FALSE(bar.newDesk.isEmpty());
+    EXPECT_GE(bar.desks.front().bounds.left(), minLeft);
+    EXPECT_LE(bar.newDesk.right(), maxRight);
+
+    for (size_t i = 0; i < bar.desks.size(); ++i) {
+        const base::RectF &bounds = bar.desks[i].bounds;
+        EXPECT_GT(bounds.width(), 0);
+        EXPECT_GT(bounds.height(), 0);
+        if (i + 1 < bar.desks.size())
+            EXPECT_LE(bounds.right(), bar.desks[i + 1].bounds.left());
+        const auto hit = overview->hitTest(bounds.center());
+        EXPECT_EQ(OverviewController::Hit::Type::Desk, hit.type);
+        EXPECT_EQ(int(i), hit.index);
+    }
+    EXPECT_GT(bar.newDesk.width(), 0);
+    EXPECT_GT(bar.newDesk.height(), 0);
+    EXPECT_LE(bar.desks.back().bounds.right(), bar.newDesk.left());
+    EXPECT_EQ(OverviewController::Hit::Type::NewDesk,
+              overview->hitTest(bar.newDesk.center()).type);
+}
+
+TEST_F(OverviewTest, RemovingWallpaperWhileOverviewIsActiveRefreshesBackdropAndDeskBar)
+{
+    auto *keptWallpaper = static_cast<scene::WallpaperNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::WallpaperNode>()));
+    keptWallpaper->setGeometry(kOutput);
+    const render::Color kKeptColor {0.2f, 0.4f, 0.8f, 1.0f};
+    keptWallpaper->setColor(kKeptColor);
+
+    auto *removedWallpaper = static_cast<scene::WallpaperNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::WallpaperNode>()));
+    removedWallpaper->setGeometry(kOutput);
+    const render::Color kRemovedColor {0.9f, 0.1f, 0.1f, 1.0f};
+    removedWallpaper->setColor(kRemovedColor);
+
+    overview->setWallpaperNodes({keptWallpaper, removedWallpaper});
+    makeWindow(base::Rect(100, 100, 400, 300));
+    show();
+    paint();
+
+    const auto drewColor = [&](const render::Color &color) {
+        return std::any_of(renderer.calls.begin(), renderer.calls.end(), [&](const auto &call) {
+            return call.kind == "fill" && call.color.r == color.r && call.color.g == color.g
+                    && call.color.b == color.b;
+        });
+    };
+    ASSERT_TRUE(drewColor(kRemovedColor));
+
+    // Simulate output removal destroying the WallpaperNode while Overview is active.
+    surfaceContainer->removeChild(removedWallpaper);
+    overview->setWallpaperNodes({keptWallpaper});
+    paint();
+    EXPECT_TRUE(drewColor(kKeptColor));
+    EXPECT_FALSE(drewColor(kRemovedColor));
+
+    // Removing the last wallpaper clears both OverviewNode and OverviewDeskBarNode backdrops.
+    surfaceContainer->removeChild(keptWallpaper);
+    overview->setWallpaperNodes({});
+    paint();
+    EXPECT_FALSE(drewColor(kKeptColor));
+    EXPECT_FALSE(drewColor(kRemovedColor));
 }
