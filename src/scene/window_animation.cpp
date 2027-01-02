@@ -492,6 +492,16 @@ void WindowAnimation::setStyle(Style style)
     }
 }
 
+void WindowAnimation::setInteractiveResizing(bool resizing)
+{
+    if (m_interactiveResizing == resizing)
+        return;
+    m_interactiveResizing = resizing;
+    m_textureReusable = false;
+    m_directBackdrop = false;
+    changed();
+}
+
 void WindowAnimation::setOpacity(float opacity)
 {
     opacity = std::clamp(opacity, 0.0f, 1.0f);

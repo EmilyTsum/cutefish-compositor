@@ -231,6 +231,10 @@ public:
 
     bool isResizing() const { return m_resizing; }
 
+    bool hasPendingResizeConfigure() const { return m_hasPendingResizeConfigure; }
+    void setHasPendingResizeConfigure(bool pending);
+    void notifyResizeConfigureCommitted();
+
     // Also true for a move, which the xdg_toplevel resizing state does not cover.
     bool isDragged() const { return m_dragged; }
 
@@ -375,6 +379,7 @@ private:
     bool m_deskHidden = false;
     bool m_active = false;
     bool m_resizing = false;
+    bool m_hasPendingResizeConfigure = false;
     bool m_dragged = false;
     bool m_dragPreview = false;
     bool m_restoringFromDrag = false;

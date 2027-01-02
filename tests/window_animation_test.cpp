@@ -636,6 +636,39 @@ TEST_F(SnapshotReuse, AWindowWithNoOpaqueSurfaceIsDrawnThroughItsSnapshot)
     }
 }
 
+TEST_F(SnapshotReuse, InteractiveResizeDrawsDirectlyWithoutSnapshotReallocation)
+{
+    const int initialCaptures = renderer.captures;
+    window->setInteractiveResizing(true);
+    EXPECT_FALSE(window->redrawsSubtree(scene.root()->geometry(), 1));
+
+    // Opaque and translucent surfaces both bypass offscreen snapshots while settled and resizing.
+    for (const bool opaque : {true, false}) {
+        surface->setOpaque(opaque);
+        for (int step = 1; step <= 4; ++step) {
+            const base::Size size(400 + step * 10, 300 + step * 5);
+            window->setGeometry(base::Rect(base::Point(100, 100), size));
+            surface->setGeometry(base::Rect(base::Point(0, 0), size));
+            surface->notifyDamage(base::Rect(base::Point(0, 0), size));
+            scene.render(renderer);
+            EXPECT_EQ(renderer.captures, initialCaptures);
+        }
+    }
+
+    // Unsettled windows (e.g. non-unit opacity) still use their offscreen snapshot path.
+    window->setOpacity(0.5f);
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, initialCaptures + 1);
+    window->setOpacity(1.0f);
+
+    // Ending interactive resize restores normal snapshot caching.
+    window->setInteractiveResizing(false);
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, initialCaptures + 2);
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, initialCaptures + 2);
+}
+
 TEST_F(SnapshotReuse, APlanePromotionIsNeverKeptForALaterFrame)
 {
     surface->setPromotedToOverlay(true);

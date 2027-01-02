@@ -68,6 +68,9 @@ public:
     void setStyle(Style style);
     // Off, Open and Close end at once; the other types still run.
     void setShowHideAnimation(bool enabled) { m_showHideAnimation = enabled; }
+    // Draws directly while settled during an interactive resize to avoid per-frame snapshot reallocation.
+    void setInteractiveResizing(bool resizing);
+    bool isInteractiveResizing() const { return m_interactiveResizing; }
 
     Style style() const { return m_style; }
 
@@ -313,6 +316,7 @@ private:
     mutable bool m_running = false;
     mutable bool m_firstFrame = true;
     bool m_closing = false;
+    bool m_interactiveResizing = false;
     bool m_boundsContentReady = true;
     float m_startOpacity = 1;
     float m_opacity = 1;

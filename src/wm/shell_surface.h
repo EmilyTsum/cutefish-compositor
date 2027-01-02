@@ -242,6 +242,7 @@ private:
         base::Point originOffset;
         ResizeEdge resizeEdge = ResizeEdge::None;
         std::optional<ConfigureState> acknowledgedConfigure;
+        bool resizeConfigureCommitted = false;
         bool decorationRemoval = false;
         std::optional<base::Rect> popupBounds;
     };
@@ -273,6 +274,7 @@ private:
     bool computeResizable() const;
     bool isPositionManaged() const;
     base::Size initialSizeForState(WindowStateType stateType) const;
+    ResizeEdge effectiveResizeEdge() const;
     base::Point surfaceOriginForWindow() const;
     void resetConfigureState();
     void applyDecorationMode();
@@ -325,6 +327,10 @@ private:
 
     ResizeEdge m_resizeEdge = ResizeEdge::None;
     ResizeEdge m_pendingResizeEdge = ResizeEdge::None;
+    ResizeEdge m_activeResizeEdge = ResizeEdge::None;
+    ResizeEdge m_settlingResizeEdge = ResizeEdge::None;
+    std::optional<uint32_t> m_pendingResizeSerial;
+    bool m_pendingResizeCommit = false;
 
     bool m_hasDecorationObject = false;
     bool m_decorationRemovalPending = false;

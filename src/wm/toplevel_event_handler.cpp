@@ -26,7 +26,7 @@ namespace cutefish::wm {
 
 namespace {
 
-constexpr int kHeldResizeTimeoutMs = 50;
+constexpr int kHeldResizeTimeoutMs = 100;
 
 scene::WindowAnimation *animationFor(Window *window)
 {
@@ -177,19 +177,37 @@ void ToplevelEventHandler::drag(const base::PointF &location)
 void ToplevelEventHandler::holdResize()
 {
     m_holdingResize = true;
-    m_manager->runLater(std::chrono::milliseconds(kHeldResizeTimeoutMs), [this] {
-        releaseHeldResize();
+    const uint64_t generation = ++m_resizeHoldGeneration;
+    m_manager->runLater(std::chrono::milliseconds(kHeldResizeTimeoutMs), [this, generation] {
+        if (m_resizeHoldGeneration == generation)
+            releaseHeldResize(/*force=*/true);
     });
 }
 
-void ToplevelEventHandler::releaseHeldResize()
+void ToplevelEventHandler::releaseHeldResize(bool force)
 {
+    if (!m_resizer || !m_resizer->isResize()) {
+        ++m_resizeHoldGeneration;
+        m_holdingResize = false;
+        m_heldResize.reset();
+        return;
+    }
+    if (!force && m_resizer->window()->hasPendingResizeConfigure())
+        return;
+    ++m_resizeHoldGeneration;
     m_holdingResize = false;
     const auto location = std::exchange(m_heldResize, std::nullopt);
-    if (!location || !m_resizer)
+    if (!location)
         return;
     holdResize();
     applyMotion(*location);
+}
+
+void ToplevelEventHandler::onResizeConfigureCommitted(Window *window)
+{
+    if (!m_resizer || !m_resizer->isResize() || m_resizer->window() != window)
+        return;
+    releaseHeldResize(/*force=*/false);
 }
 
 void ToplevelEventHandler::applyMotion(const base::PointF &location)
@@ -306,7 +324,8 @@ void ToplevelEventHandler::settleDrag(WindowResizer *resizer, SnapType snapped,
 void ToplevelEventHandler::completeDrag(DragResult result)
 {
     if (result == DragResult::Success)
-        releaseHeldResize();
+        releaseHeldResize(/*force=*/true);
+    ++m_resizeHoldGeneration;
     m_heldResize.reset();
     m_holdingResize = false;
     if (!m_resizer)

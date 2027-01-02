@@ -117,7 +117,7 @@ bool WindowAnimation::redrawsSubtree(const base::Rect &viewport, double scale) c
 {
     if (!isVisible() || m_closing || m_type == Type::Minimize)
         return false;
-    if (m_style == Style::None && settled() && !children().empty())
+    if ((m_style == Style::None || m_interactiveResizing) && settled() && !children().empty())
         return false;
     const base::Rect coverage = textureCoverage();
     if (!animating() && !viewport.isEmpty() && !coverage.intersects(viewport))
@@ -484,9 +484,10 @@ void WindowAnimation::render(render::Renderer &renderer) const
         const bool blurSuppressed =
                 renderer.suppressBackgroundBlur || presentedScaled() || m_presentedAt;
         swapStashedTexture(blurSuppressed);
-        if (m_style == Style::None && settled() && !renderer.capturing && !children().empty()
-            && !renderer.suppressBackgroundBlur) {
+        if ((m_style == Style::None || m_interactiveResizing) && settled() && !renderer.capturing
+            && !children().empty() && !renderer.suppressBackgroundBlur) {
             m_texture.reset();
+            m_stashedTexture.reset();
             m_textureReusable = false;
             m_directBackdrop = false;
             Node::render(renderer);

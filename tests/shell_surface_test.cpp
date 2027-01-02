@@ -728,6 +728,94 @@ TEST_F(ShellSurfaceTest, AResizeFromTheRightLeavesTheOriginAlone)
     EXPECT_EQ(base::Point(400, 100), surfacePosition(shell));
 }
 
+TEST_F(ShellSurfaceTest, InteractiveResizePacesConfiguresByClientCommitWithTimeoutFallback)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeMappedToplevel(base::Size(300, 200), &recorder);
+    Window *window = shell->window();
+    window->setBounds(base::Rect(100, 100, 300, 200));
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    shell->rootSurface()->commit();
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(window, ResizeEdge::BottomRight,
+                                                    base::PointF(400, 300)));
+    manager.eventHandler()->onPointerMotion(base::PointF(420, 310));
+    ASSERT_EQ(base::Size(320, 210), window->bounds().size());
+    EXPECT_TRUE(window->hasPendingResizeConfigure());
+    const size_t afterFirstMove = recorder->configures.size();
+
+    // Intermediate pointer moves stay held across frames while a resize configure is in flight.
+    manager.eventHandler()->onPointerMotion(base::PointF(450, 330));
+    manager.eventHandler()->onPointerMotion(base::PointF(480, 360));
+    manager.compositor()->frameStarted(16);
+    manager.compositor()->frameStarted(32);
+    EXPECT_EQ(base::Size(320, 210), window->bounds().size());
+    EXPECT_EQ(afterFirstMove, recorder->configures.size());
+
+    // Acknowledging without committing keeps the hold until the client commits its buffer.
+    const uint32_t firstResizeSerial = recorder->serials.back();
+    ASSERT_TRUE(shell->acknowledgeConfigure(firstResizeSerial));
+    manager.compositor()->frameStarted(48);
+    EXPECT_EQ(base::Size(320, 210), window->bounds().size());
+    EXPECT_EQ(afterFirstMove, recorder->configures.size());
+
+    // Committing flushes the latest held pointer position immediately.
+    attach(shell->rootSurface(), base::Size(320, 210));
+    shell->rootSurface()->commit();
+    EXPECT_EQ(base::Size(380, 260), window->bounds().size());
+    EXPECT_EQ(afterFirstMove + 1, recorder->configures.size());
+    EXPECT_TRUE(window->hasPendingResizeConfigure());
+
+    // A stalled client that never acknowledges still receives the held resize after the fallback timeout.
+    manager.eventHandler()->onPointerMotion(base::PointF(510, 390));
+    EXPECT_EQ(base::Size(380, 260), window->bounds().size());
+    EXPECT_TRUE(test::runUntil([window] {
+        return window->bounds().size() == base::Size(410, 290);
+    }));
+    EXPECT_EQ(afterFirstMove + 2, recorder->configures.size());
+
+    manager.eventHandler()->completeDrag(ToplevelEventHandler::DragResult::Success);
+    EXPECT_FALSE(window->hasPendingResizeConfigure());
+}
+
+TEST_F(ShellSurfaceTest, TopLeftResizeKeepsOppositeEdgesPinnedFromStartThroughFinalSettle)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeMappedToplevel(base::Size(300, 200), &recorder);
+    Window *window = shell->window();
+    window->setBounds(base::Rect(400, 200, 300, 200));
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    shell->rootSurface()->commit();
+
+    const base::Point pinnedBottomRight(700, 400);
+    ASSERT_TRUE(manager.eventHandler()->beginResize(window, ResizeEdge::TopLeft,
+                                                    base::PointF(400, 200)));
+
+    // Before the first client ack+commit, opposite edges stay pinned.
+    manager.eventHandler()->onPointerMotion(base::PointF(345, 155));
+    EXPECT_EQ(base::Rect(345, 155, 355, 245), window->bounds());
+    EXPECT_EQ(pinnedBottomRight, surfacePosition(shell) + base::Point(300, 200));
+
+    // Mid-drag commit from a grid-snapping client (smaller than requested) stays pinned.
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), base::Size(340, 240));
+    shell->rootSurface()->commit();
+    EXPECT_EQ(pinnedBottomRight, surfacePosition(shell) + base::Point(340, 240));
+
+    // Ending the resize keeps opposite edges pinned while the post-resize configure is in flight.
+    manager.eventHandler()->completeDrag(ToplevelEventHandler::DragResult::Success);
+    EXPECT_FALSE(window->isResizing());
+    EXPECT_EQ(pinnedBottomRight, surfacePosition(shell) + base::Point(340, 240));
+
+    // Final post-resize commit settles window bounds without jumping the pinned edges.
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), base::Size(340, 240));
+    shell->rootSurface()->commit();
+    EXPECT_EQ(base::Rect(360, 160, 340, 240), window->bounds());
+    EXPECT_EQ(base::Point(360, 160), surfacePosition(shell));
+    EXPECT_EQ(pinnedBottomRight, surfacePosition(shell) + base::Point(340, 240));
+}
+
 TEST_F(ShellSurfaceTest, SetParentMapsOntoTheTransientRelationship)
 {
     ShellSurface *parent = makeMappedToplevel(base::Size(400, 300));

@@ -63,6 +63,9 @@ public:
 
     void completeDrag(DragResult result);
 
+    // Called when a resizing window commits its acknowledged resize configure.
+    void onResizeConfigureCommitted(Window *window);
+
     // Called by WindowManager just before `window` is destroyed.
     void onWindowRemoving(Window *window);
 
@@ -74,11 +77,12 @@ private:
     void settleDrag(WindowResizer *resizer, SnapType snapped, const base::Rect &initialRestoreBounds);
     void applyMotion(const base::PointF &location);
     void holdResize();
-    void releaseHeldResize();
+    void releaseHeldResize(bool force = false);
 
     WindowManager *m_manager = nullptr;
-    // A resize takes one step per frame: the newest pointer move when the next frame starts.
+    // A resize keeps at most one configure in flight: the newest pointer move waits for commit.
     bool m_holdingResize = false;
+    uint64_t m_resizeHoldGeneration = 0;
     std::optional<base::PointF> m_heldResize;
     std::optional<base::Subscription> m_frameStarted;
     std::unique_ptr<WindowResizer> m_resizer;
